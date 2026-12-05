@@ -441,17 +441,6 @@
 				}
 			}
 
-			// Delete old records.
-			$this->getContextKey('db')->beginTransaction();
-			$deletedRecords = [];
-			$records = $domain->getRecords();
-			$count = 0;
-			foreach ($records as $record) {
-				if ($record->delete()) {
-					$deletedRecords[] = $record;
-				}
-			}
-
 			$zoneData = [];
 
 			try {
@@ -530,10 +519,8 @@
 									$r->setChangedBy($this->getContextKey('user')->getID());
 
 									try {
-										$r->validate();
-										if (!$r->save()) { throw new ValidationFailed('Error saving record: ' . $ex->getMessage()); }
+										$r->validateContent();
 									} catch (Exception $ex) {
-										$this->getContextKey('db')->rollback();
 										$this->getContextKey('response')->sendError('Import Error: ' . $ex->getMessage() . ' => ' . print_r($record, true));
 									}
 
@@ -545,10 +532,8 @@
 							$r->setChangedBy($this->getContextKey('user')->getID());
 
 							try {
-								$r->validate();
-								if (!$r->save()) { throw new ValidationFailed('Error saving record: ' . $ex->getMessage()); }
+								$r->validateContent();
 							} catch (Exception $ex) {
-								$this->getContextKey('db')->rollback();
 								$record['Type'] = $type;
 								$this->getContextKey('response')->sendError('Import Error: ' . $ex->getMessage() . ' => ' . print_r($record, true));
 							}
@@ -565,10 +550,8 @@
 					$r = $this->doUpdateRecord($domain, $r, ['name' => '', 'type' => 'NS', 'content' => $ns, 'ttl' => $nsTTL]);
 
 					try {
-						$r->validate();
-						if (!$r->save()) { throw new ValidationFailed('Error saving record.'); }
+						$r->validateContent();
 					} catch (Exception $ex) {
-						$this->getContextKey('db')->rollback();
 						$this->getContextKey('response')->sendError('Import Error: ' . $ex->getMessage() . ' => NS ' . $ns);
 					}
 
@@ -576,21 +559,46 @@
 				}
 			}
 
+			// The new records replace all the existing ones, so they only need
+			// to be checked against each other rather than against the database.
+			try {
+				Record::validateRecordSet($domain, $newRecords);
+			} catch (Exception $ex) {
+				$this->getContextKey('response')->sendError('Import Error: ' . $ex->getMessage());
+			}
+
+			// Replace the old records.
+			$this->getContextKey('db')->beginTransaction();
+			$deletedRecords = $domain->getRecords();
+			try {
+				if (!Record::getSearch($domain->getDB())->where('domain_id', $domain->getID())->where('type', 'SOA', '!=')->delete()) {
+					throw new ValidationFailed('Error removing old records.');
+				}
+
+				Record::insertAll($domain->getDB(), $newRecords);
+			} catch (Exception $ex) {
+				$this->getContextKey('db')->rollback();
+				$this->getContextKey('response')->sendError('Import Error: ' . $ex->getMessage());
+			}
+
 			if ($soa->save()) {
 				$this->getContextKey('db')->commit();
 
+				$events = [];
 				foreach ($deletedRecords as $r) {
-					EventQueue::get()->publish('record.delete', [$domain->getID(), $r->getID(), json_encode($r)]);
+					$events[] = ['record.delete', [$domain->getID(), $r->getID(), json_encode($r)]];
 				}
 
 				foreach ($newRecords as $r) {
-					EventQueue::get()->publish('record.add', [$domain->getID(), $r->getID(), json_encode($r)]);
+					$events[] = ['record.add', [$domain->getID(), $r->getID(), json_encode($r)]];
 				}
 
-				EventQueue::get()->publish('record.update', [$domain->getID(), $soa->getID(), $oldSoa, json_encode($soa)]);
+				$events[] = ['record.update', [$domain->getID(), $soa->getID(), $oldSoa, json_encode($soa)]];
 
-				EventQueue::get()->publish('domain.records.changed', [$domain->getID()]);
-				EventQueue::get()->publish('domain.hooks.call', [$domain->getID(), ['domain' => $domain->getDomainRaw(), 'type' => 'records_changed', 'reason' => 'import', 'serial' => $parsedsoa['serial'], 'time' => time()]]);
+				$events[] = ['domain.records.changed', [$domain->getID()]];
+				$events[] = ['domain.hooks.call', [$domain->getID(), ['domain' => $domain->getDomainRaw(), 'type' => 'records_changed', 'reason' => 'import', 'serial' => $parsedsoa['serial'], 'time' => time()]]];
+
+				EventQueue::get()->publishAll($events);
 
 				$this->getContextKey('response')->set('serial', $parsedsoa['serial']);
 				if (!empty($skippedRecords)) {
@@ -599,7 +607,7 @@
 
 			} else {
 				$this->getContextKey('db')->rollback();
-				$this->getContextKey('response')->sendError('Import Error: ' . $ex->getMessage());
+				$this->getContextKey('response')->sendError('Import Error: Unable to update SOA.');
 			}
 
 			return true;
