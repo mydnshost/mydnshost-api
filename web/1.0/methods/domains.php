@@ -337,6 +337,9 @@
 				}
 			}
 
+			$r['delegation'] = $this->getDelegationInfoArray($domain);
+			$r['delegationstate'] = $domain->getDelegationState();
+
 			$r['access'] = $domain->getAccess($this->getContextKey('user'));
 
 			return $r;
@@ -352,6 +355,169 @@
 			$this->getContextKey('response')->data($this->getDomainInfoArray($domain));
 
 			return true;
+		}
+
+		/**
+		 * Get information about how this domain is delegated to by a parent
+		 * domain that we also host.
+		 *
+		 * This also keeps the stored delegation state up to date.
+		 *
+		 * @param $domain Domain object to check.
+		 * @param $info (Optional) Result of $domain->getDelegationInfo() if
+		 *              already known.
+		 * @return Array of delegation info, or null if there is no parent.
+		 */
+		protected function getDelegationInfoArray($domain, $info = FALSE) {
+			if ($info === FALSE) { $info = $domain->getDelegationInfo(); }
+
+			$state = ($info === null) ? 'none' : $info['state'];
+			if ($domain->getDelegationState() != $state) {
+				$domain->setDelegationState($state)->save();
+			}
+
+			if ($info === null) { return null; }
+
+			$parent = $info['parentDomain'];
+
+			$r = [];
+			foreach (['parent', 'parentAlias', 'parentSigned', 'state', 'ns', 'ds', 'glue', 'managed'] as $k) {
+				$r[$k] = $info[$k];
+			}
+
+			$r['expected'] = [];
+			foreach ($info['expected'] as $type => $records) {
+				$r['expected'][$type] = [];
+				foreach ($records as $rec) {
+					$r['expected'][$type][] = ['name' => rtrim($rec['Name'], '.'), 'type' => $rec['Type'], 'content' => rtrim($rec['Address'], '.')];
+				}
+			}
+
+			// Only show what the parent has if the user can see it.
+			$r['hasConflicts'] = !empty($info['conflicts']);
+			if ($this->checkAccess($parent, ['read', 'write', 'admin', 'owner'], true)) {
+				$r['conflicts'] = [];
+				foreach ($info['conflicts'] as $record) {
+					$c = $record->toArray();
+					unset($c['domain_id']);
+					unset($c['remote_domain_id']);
+					$c['name'] = do_idn_to_utf8($c['name']);
+					$r['conflicts'][] = $c;
+				}
+			}
+
+			$r['canFix'] = !$info['parentAlias'] && $this->checkPermissions(['domains_write'], true) && $this->checkAccess($parent, ['write', 'admin', 'owner'], true);
+
+			return $r;
+		}
+
+		/**
+		 * Change the delegation to this domain from its parent.
+		 *
+		 * @param $domain Domain object based on the 'domain' parameter.
+		 * @return TRUE if we handled this method.
+		 */
+		protected function setDelegation($domain) {
+			$data = $this->getContextKey('data');
+			$data = (isset($data['data']) && is_array($data['data'])) ? $data['data'] : [];
+
+			$ns = array_key_exists('ns', $data) ? parseBool($data['ns']) : true;
+			$ds = array_key_exists('ds', $data) ? parseBool($data['ds']) : null;
+			$deleteExisting = array_key_exists('deleteExisting', $data) ? parseBool($data['deleteExisting']) : false;
+
+			$res = $this->doSetDelegation($domain, $ns, $ds, $deleteExisting);
+			if (isset($res['error'])) {
+				$this->getContextKey('response')->sendError($res['error'], $res['errors'] ?? []);
+			}
+
+			$this->getContextKey('response')->data($res);
+			return true;
+		}
+
+		/**
+		 * Change the delegation to a domain from its parent.
+		 *
+		 * The parent gets a single RRCLONE record for the domain which keeps
+		 * its NS (and optionally DS) records in sync with the domain.
+		 *
+		 * @param $domain Domain to delegate to.
+		 * @param $ns Should the parent have NS records for the domain? If not,
+		 *            any existing delegation we manage will be removed.
+		 * @param $ds Should the parent have DS records for the domain? null
+		 *            means only if the parent is signed.
+		 * @param $deleteExisting Delete any other records in the parent at or
+		 *                        below the domain? If false and there are some,
+		 *                        nothing will be changed.
+		 * @return Array with 'delegation' (and 'serial' if anything changed),
+		 *         or with 'error' (and maybe 'errors') if nothing was changed.
+		 */
+		protected function doSetDelegation($domain, $ns, $ds, $deleteExisting) {
+			$parent = $domain->findParent();
+			if ($parent === FALSE || $parent->isDisabled()) {
+				return ['error' => 'There is no parent domain for ' . $domain->getDomain() . ' to delegate from.'];
+			}
+
+			if (!$this->checkAccess($parent, ['write', 'admin', 'owner'], true)) {
+				return ['error' => 'You do not have the required access to the parent domain: ' . $parent->getDomain()];
+			}
+
+			if ($parent->getAliasOf() != null) {
+				return ['error' => 'The parent domain ' . $parent->getDomain() . ' is an alias, so records can not be added to it.'];
+			}
+
+			if ($ds && !$ns) {
+				return ['error' => 'DS records can only be added to the parent along with NS records.'];
+			}
+
+			$info = $domain->getDelegationInfo($parent);
+			if ($ds === null) { $ds = $info['parentSigned']; }
+
+			$wantedTypes = $ns ? ($ds ? ['NS', 'DS'] : ['NS']) : [];
+			$currentTypes = ($info['managed'] === FALSE) ? [] : $info['managed'];
+			sort($currentTypes);
+			$sortedWantedTypes = $wantedTypes;
+			sort($sortedWantedTypes);
+
+			$records = [];
+			if ($ns && !empty($info['conflicts'])) {
+				if (!$deleteExisting) {
+					$conflicts = [];
+					foreach ($info['conflicts'] as $record) {
+						$conflicts[] = $record->getName() . ' ' . $record->getType() . ' ' . $record->getContent();
+					}
+
+					return ['error' => 'The parent domain already has records at or below ' . $domain->getDomain() . ' which need to be deleted first.', 'errors' => $conflicts];
+				}
+
+				foreach ($info['conflicts'] as $record) {
+					$records[] = ['id' => $record->getID(), 'delete' => true];
+				}
+			}
+
+			if (empty($records) && count($info['managedRecords']) <= 1 && $currentTypes == $sortedWantedTypes) {
+				// Already as wanted.
+				return ['delegation' => $this->getDelegationInfoArray($domain, $info)];
+			}
+
+			foreach ($info['managedRecords'] as $record) {
+				$records[] = ['id' => $record->getID(), 'delete' => true];
+			}
+
+			if ($ns) {
+				$records[] = ['name' => $domain->getDomain() . '.',
+				              'type' => 'RRCLONE',
+				              'content' => '(' . implode(',', $wantedTypes) . ') ' . $domain->getDomain(),
+				              'ttl' => 0,
+				              'comment' => 'Delegation to ' . $domain->getDomain(),
+				             ];
+			}
+
+			$res = $this->applyRecordChanges($parent, $records);
+			if (isset($res['errors'])) {
+				return ['error' => 'There was errors updating the parent domain.', 'errors' => $res['errors']];
+			}
+
+			return ['serial' => $res['serial'], 'delegation' => $this->getDelegationInfoArray($domain)];
 		}
 
 		private function generate_keytag($flags, $prot, $algo, $key) {
@@ -859,6 +1025,7 @@
 						$value['access'] = $domain->getAccess($this->getContextKey('user'));
 						$value['verification'] = ['state' => $domain->getVerificationState(), 'time' => $domain->getVerificationStateTime()];
 						$value['dnssec'] = ['state' => $domain->getDnssecState()];
+						$value['delegation'] = ['state' => $domain->getDelegationState()];
 						if ($useValData && !empty($valDataName)) {
 							$value[$valDataName] = isset($valData[$domain->getID()]) ? $valData[$domain->getID()] : '';
 						}
@@ -885,7 +1052,7 @@
 		 * @return TRUE if we handled this method.
 		 */
 		protected function getDomainListAdmin() {
-			$s = new Search($this->getContextKey('db')->getPDO(), 'domains', ['domain', 'disabled', 'verificationstate', 'verificationstatetime', 'dnssecstate']);
+			$s = new Search($this->getContextKey('db')->getPDO(), 'domains', ['domain', 'disabled', 'verificationstate', 'verificationstatetime', 'dnssecstate', 'delegationstate']);
 			$s->join('domain_access', '`domains`.`id` = `domain_access`.`domain_id`', 'LEFT');
 			$s->join('users', '`users`.`id` = `domain_access`.`user_id`', 'LEFT');
 			$s->select('users', 'email', 'user');
@@ -905,6 +1072,7 @@
 				$domains[$row['domain']]['userinfo'][$row['user']] = ['avatar' => $row['avatar']];
 				$domains[$row['domain']]['verification'] = ['state' => $row['verificationstate'], 'time' => $row['verificationstatetime']];
 				$domains[$row['domain']]['dnssec'] = ['state' => $row['dnssecstate']];
+				$domains[$row['domain']]['delegation'] = ['state' => $row['delegationstate']];
 			}
 
 			$this->getContextKey('response')->data($domains);
@@ -976,7 +1144,23 @@
 				$this->checkAccess($parent, ['owner']);
 			}
 
-			return $this->updateDomain($domain, true);
+			// Delegate to the new domain from its parent unless asked not to.
+			$delegate = ($parent !== FALSE) && parseBool($data['data']['delegate'] ?? true);
+
+			$result = $this->updateDomain($domain, true);
+
+			if ($delegate) {
+				// Not worth failing the create over, as the domain will show
+				// that the delegation needs fixing.
+				$res = $this->doSetDelegation($domain, true, null, false);
+				if (isset($res['error'])) {
+					$this->getContextKey('response')->set('delegationError', $res['error']);
+				} else {
+					$this->getContextKey('response')->set('delegation', $res['delegation']);
+				}
+			}
+
+			return $result;
 		}
 
 		/**
@@ -1323,15 +1507,35 @@
 				$this->getContextKey('response')->sendError('No data provided for update.');
 			}
 
+			$res = $this->applyRecordChanges($domain, isset($data['data']['records']) ? $data['data']['records'] : []);
+			if (isset($res['errors'])) {
+				$this->getContextKey('response')->sendError('There was errors with the records provided.', $res['errors']);
+			}
+
+			$this->getContextKey('response')->data($res);
+			return true;
+		}
+
+		/**
+		 * Make changes to multiple records on a domain.
+		 *
+		 * Either all the changes are made, or none of them are.
+		 *
+		 * @param $domain Domain object to change.
+		 * @param $records Array of records to change, as passed to updateRecords.
+		 * @return Array of 'serial', 'changed' and 'zonecheck' if the changes
+		 *         were made, else an array with just 'errors'.
+		 */
+		protected function applyRecordChanges($domain, $records) {
 			$zonecheck = [];
 			$errors = array();
 			$recordsToBeSaved = array();
 			$recordsToBeDeleted = array();
 			$oldRecordStates = array();
 
-			if (isset($data['data']['records'])) {
-				for ($i = 0; $i < count($data['data']['records']); $i++) {
-					$r = $data['data']['records'][$i];
+			if (is_array($records)) {
+				for ($i = 0; $i < count($records); $i++) {
+					$r = $records[$i];
 
 					$record = isset($r['id']) ? $domain->getRecord($r['id']) : (new Record($domain->getDB()))->setDomainID($domain->getID());
 					if ($record === FALSE) {
@@ -1419,7 +1623,7 @@
 
 			if (count($errors) > 0) {
 				$this->getContextKey('db')->rollback();
-				$this->getContextKey('response')->sendError('There was errors with the records provided.', $errors);
+				return ['errors' => $errors];
 			}
 
 			$this->getContextKey('db')->commit();
@@ -1451,8 +1655,7 @@
 			$res = ['serial' => $serial, 'changed' => $result];
 			if (!empty($zonecheck)) { $res['zonecheck'] = $zonecheck; }
 
-			$this->getContextKey('response')->data($res);
-			return true;
+			return $res;
 		}
 
 		/**
@@ -1913,6 +2116,23 @@
 			// updateDomainAccess does more checks itself.
 			$this->checkAccess($domain, ['read', 'write', 'admin', 'owner']);
 			return $this->updateDomainAccess($domain);
+		}
+	});
+
+	$router->addRoute('(GET|POST)', '/domains/([^/]+)/delegation', new class extends Domains {
+		function get($domain) {
+			$this->checkPermissions(['domains_read']);
+			$domain = $this->getDomainFromParam($domain);
+
+			$this->getContextKey('response')->data(['delegation' => $this->getDelegationInfoArray($domain)]);
+			return true;
+		}
+
+		function post($domain) {
+			$this->checkPermissions(['domains_write']);
+			$domain = $this->getDomainFromParam($domain);
+
+			return $this->setDelegation($domain);
 		}
 	});
 
