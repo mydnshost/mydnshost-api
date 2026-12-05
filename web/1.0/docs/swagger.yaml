@@ -2499,6 +2499,15 @@ paths:
       description: >-
         If the user has the `domains_create` permission, they can use this to
         create a new domain owned by themselves.
+
+
+        If the domain is a subdomain of another domain that is hosted here
+        (which the user must be the owner of), the parent domain will also be
+        changed to delegate to the new domain (see
+        `/domains/{domain}/delegation`). This can be disabled by setting
+        `delegate` to `false`. If the delegation can not be added (eg, the
+        parent domain already has records for the new domain) the domain is
+        still created, and the reason is given in `delegationError`.
       tags:
         - Domains
       parameters: []
@@ -4566,6 +4575,335 @@ paths:
           example: example.org
           schema:
             type: string
+  /domains/{domain}/delegation:
+    get:
+      responses:
+        '200':
+          description: OK
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  response:
+                    type: object
+                    properties:
+                      delegation:
+                        type: object
+                        properties:
+                          parent:
+                            type: string
+                          parentAlias:
+                            type: boolean
+                          parentSigned:
+                            type: boolean
+                          state:
+                            type: string
+                          ns:
+                            type: string
+                          ds:
+                            type: string
+                          glue:
+                            type: string
+                          managed:
+                            type: array
+                            items:
+                              type: string
+                          expected:
+                            type: object
+                            properties:
+                              NS:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    name:
+                                      type: string
+                                    type:
+                                      type: string
+                                    content:
+                                      type: string
+                                  required:
+                                    - name
+                                    - type
+                                    - content
+                              DS:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    name:
+                                      type: string
+                                    type:
+                                      type: string
+                                    content:
+                                      type: string
+                              glue:
+                                type: array
+                                items: {}
+                          hasConflicts:
+                            type: boolean
+                          conflicts:
+                            type: array
+                            items: {}
+                          canFix:
+                            type: boolean
+              example:
+                respid: 6b135c73896d3
+                method: domains/sub.example.org/delegation
+                response:
+                  delegation:
+                    parent: example.org
+                    parentAlias: false
+                    parentSigned: true
+                    state: incomplete
+                    ns: ok
+                    ds: missing
+                    glue: not_applicable
+                    managed:
+                      - NS
+                    expected:
+                      NS:
+                        - name: sub.example.org
+                          type: NS
+                          content: ns1.mydnshost.co.uk
+                        - name: sub.example.org
+                          type: NS
+                          content: ns2.mydnshost.co.uk
+                      DS:
+                        - name: sub.example.org
+                          type: DS
+                          content: >-
+                            49415 8 2
+                            F71168B360BBBA5A04360C813691C5533EBE1ABA90133FA399F231690764CD18
+                      glue: []
+                    hasConflicts: false
+                    conflicts: []
+                    canFix: true
+      summary: Get delegation information
+      operationId: Get delegation information
+      description: >-
+        If a parent of this domain is also hosted here, this shows whether the
+        parent domain properly delegates to this domain.
+
+
+        `ns`, `ds` and `glue` will each be one of `ok`, `missing`, `mismatch` or
+        `not_applicable`. `ds` is only checked if the parent domain is signed
+        with DNSSEC, and `glue` is only checked if the domain uses nameservers
+        within itself. `state` summarises these as `ok`, `incomplete` or
+        `missing`.
+
+
+        `managed` lists the record types that are kept in sync automatically by
+        a `RRCLONE` record in the parent domain, or is `false` if there isn't
+        one. `conflicts` lists any other records in the parent domain at or
+        below this domain (only if the user has access to the parent domain),
+        and `canFix` shows if the user can change the delegation.
+
+
+        If no parent domain is hosted here, `delegation` will be `null`.
+      tags:
+        - Domains
+      parameters:
+        - &ref_23
+          name: domain
+          in: path
+          description: The domain name
+          required: true
+          example: sub.example.org
+          schema:
+            type: string
+    post:
+      responses:
+        '200':
+          description: >-
+            The new delegation information is returned, along with the new
+            serial of the parent domain if it was changed.
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  response:
+                    type: object
+                    properties:
+                      serial:
+                        type: number
+                      delegation:
+                        type: object
+                        properties:
+                          parent:
+                            type: string
+                          parentAlias:
+                            type: boolean
+                          parentSigned:
+                            type: boolean
+                          state:
+                            type: string
+                          ns:
+                            type: string
+                          ds:
+                            type: string
+                          glue:
+                            type: string
+                          managed:
+                            type: array
+                            items:
+                              type: string
+                          expected:
+                            type: object
+                            properties:
+                              NS:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    name:
+                                      type: string
+                                    type:
+                                      type: string
+                                    content:
+                                      type: string
+                                  required:
+                                    - name
+                                    - type
+                                    - content
+                              DS:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    name:
+                                      type: string
+                                    type:
+                                      type: string
+                                    content:
+                                      type: string
+                              glue:
+                                type: array
+                                items: {}
+                          hasConflicts:
+                            type: boolean
+                          conflicts:
+                            type: array
+                            items: {}
+                          canFix:
+                            type: boolean
+              example:
+                respid: 6b135c9ecdef0
+                method: domains/sub.example.org/delegation
+                response:
+                  serial: 2026120500
+                  delegation:
+                    parent: example.org
+                    parentAlias: false
+                    parentSigned: true
+                    state: ok
+                    ns: ok
+                    ds: ok
+                    glue: not_applicable
+                    managed:
+                      - NS
+                      - DS
+                    expected:
+                      NS:
+                        - name: sub.example.org
+                          type: NS
+                          content: ns1.mydnshost.co.uk
+                        - name: sub.example.org
+                          type: NS
+                          content: ns2.mydnshost.co.uk
+                      DS:
+                        - name: sub.example.org
+                          type: DS
+                          content: >-
+                            49415 8 2
+                            F71168B360BBBA5A04360C813691C5533EBE1ABA90133FA399F231690764CD18
+                      glue: []
+                    hasConflicts: false
+                    conflicts: []
+                    canFix: true
+        '400':
+          description: Bad Request
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  error:
+                    type: string
+                  errorData:
+                    type: array
+                    items:
+                      type: string
+              example:
+                respid: 6b135c9ecdef0
+                method: domains/sub.example.org/delegation
+                error: >-
+                  The parent domain already has records at or below
+                  sub.example.org which need to be deleted first.
+                errorData:
+                  - sub.example.org A 192.0.2.1
+      summary: Change delegation
+      operationId: Change delegation
+      description: >-
+        Change the parent domain to delegate to this domain. This requires write
+        access to the parent domain.
+
+
+        The parent domain is given a single `RRCLONE` record for this domain,
+        which keeps its `NS` records (and `DS` records, plus any glue records
+        needed) in sync with this domain automatically.
+
+
+        - `ns` - Should the parent delegate to this domain? (Default: `true`).
+        If `false`, any delegation previously added this way is removed.
+
+
+        - `ds` - Should the parent include `DS` records for this domain?
+        (Default: only if the parent domain is signed)
+
+
+        - `deleteExisting` - Delete any other records in the parent domain at or
+        below this domain (Default: `false`). If there are any and this is not
+        `true`, nothing will be changed and the records will be listed in the
+        error.
+      tags:
+        - Domains
+      parameters:
+        - *ref_23
+      requestBody:
+        content:
+          application/json:
+            example:
+              data:
+                ns: true
+                ds: true
+            schema:
+              type: object
+              properties:
+                data:
+                  type: object
+                  properties:
+                    ns:
+                      type: boolean
+                    ds:
+                      type: boolean
   /external/httpreq/present:
     post:
       responses:
@@ -5300,7 +5638,7 @@ paths:
       tags:
         - Articles
       parameters:
-        - &ref_23
+        - &ref_24
           name: articleid
           in: path
           description: The article ID.
@@ -5386,7 +5724,7 @@ paths:
       tags:
         - Articles
       parameters:
-        - *ref_23
+        - *ref_24
       requestBody:
         content:
           application/json:
@@ -5433,7 +5771,7 @@ paths:
       tags:
         - Articles
       parameters:
-        - *ref_23
+        - *ref_24
   /admin/blockregexes:
     get:
       responses:
@@ -5480,7 +5818,7 @@ paths:
       tags:
         - BlockRegexes
       parameters:
-        - &ref_24
+        - &ref_25
           name: blockregexid
           in: path
           description: The blockregex ID.
@@ -5524,7 +5862,7 @@ paths:
       tags:
         - BlockRegexes
       parameters:
-        - *ref_24
+        - *ref_25
       requestBody:
         content:
           application/json:
@@ -5571,7 +5909,7 @@ paths:
       tags:
         - BlockRegexes
       parameters:
-        - *ref_24
+        - *ref_25
   /system/datavalue/{datavalue}:
     get:
       responses:

@@ -27,6 +27,8 @@ See what domains you have access to, and what level of access to each.
 ### Create a new domain [POST]
 If the user has the `domains_create` permission, they can use this to create a new domain owned by themselves.
 
+If the domain is a subdomain of another domain that is hosted here (which the user must be the owner of), the parent domain will also be changed to delegate to the new domain (see `/domains/{domain}/delegation`). This can be disabled by setting `delegate` to `false`. If the delegation can not be added (eg, the parent domain already has records for the new domain) the domain is still created, and the reason is given in `delegationError`.
+
 + Request Create a domain (application/json)
     + Body
 
@@ -1044,5 +1046,118 @@ Schedule a re-verification of the domain.
             {
                 "respid": "637c6e5bae81a",
                 "method": "domains/example.org/verify"
+            }
+
+## Delegation from parent domain [/domains/{domain}/delegation]
+
++ Parameters
+    + domain: `sub.example.org` (required, string) - The domain name
+
+### Get delegation information [GET]
+If a parent of this domain is also hosted here, this shows whether the parent domain properly delegates to this domain.
+
+`ns`, `ds` and `glue` will each be one of `ok`, `missing`, `mismatch` or `not_applicable`. `ds` is only checked if the parent domain is signed with DNSSEC, and `glue` is only checked if the domain uses nameservers within itself. `state` summarises these as `ok`, `incomplete` or `missing`.
+
+`managed` lists the record types that are kept in sync automatically by a `RRCLONE` record in the parent domain, or is `false` if there isn't one. `conflicts` lists any other records in the parent domain at or below this domain (only if the user has access to the parent domain), and `canFix` shows if the user can change the delegation.
+
+If no parent domain is hosted here, `delegation` will be `null`.
+
++ Response 200 (application/json)
+    + Body
+
+            {
+                "respid": "6b135c73896d3",
+                "method": "domains/sub.example.org/delegation",
+                "response": {
+                    "delegation": {
+                        "parent": "example.org",
+                        "parentAlias": false,
+                        "parentSigned": true,
+                        "state": "incomplete",
+                        "ns": "ok",
+                        "ds": "missing",
+                        "glue": "not_applicable",
+                        "managed": ["NS"],
+                        "expected": {
+                            "NS": [
+                                {"name": "sub.example.org", "type": "NS", "content": "ns1.mydnshost.co.uk"},
+                                {"name": "sub.example.org", "type": "NS", "content": "ns2.mydnshost.co.uk"}
+                            ],
+                            "DS": [
+                                {"name": "sub.example.org", "type": "DS", "content": "49415 8 2 F71168B360BBBA5A04360C813691C5533EBE1ABA90133FA399F231690764CD18"}
+                            ],
+                            "glue": []
+                        },
+                        "hasConflicts": false,
+                        "conflicts": [],
+                        "canFix": true
+                    }
+                }
+            }
+
+### Change delegation [POST]
+Change the parent domain to delegate to this domain. This requires write access to the parent domain.
+
+The parent domain is given a single `RRCLONE` record for this domain, which keeps its `NS` records (and `DS` records, plus any glue records needed) in sync with this domain automatically.
+
+ - `ns` - Should the parent delegate to this domain? (Default: `true`). If `false`, any delegation previously added this way is removed.
+ - `ds` - Should the parent include `DS` records for this domain? (Default: only if the parent domain is signed)
+ - `deleteExisting` - Delete any other records in the parent domain at or below this domain (Default: `false`). If there are any and this is not `true`, nothing will be changed and the records will be listed in the error.
+
++ Request Delegate with NS and DS records (application/json)
+    + Body
+
+            {
+                "data": {
+                    "ns": true,
+                    "ds": true
+                }
+            }
+
++ Response 200 (application/json)
+    The new delegation information is returned, along with the new serial of the parent domain if it was changed.
+    + Body
+
+            {
+                "respid": "6b135c9ecdef0",
+                "method": "domains/sub.example.org/delegation",
+                "response": {
+                    "serial": 2026120500,
+                    "delegation": {
+                        "parent": "example.org",
+                        "parentAlias": false,
+                        "parentSigned": true,
+                        "state": "ok",
+                        "ns": "ok",
+                        "ds": "ok",
+                        "glue": "not_applicable",
+                        "managed": ["NS", "DS"],
+                        "expected": {
+                            "NS": [
+                                {"name": "sub.example.org", "type": "NS", "content": "ns1.mydnshost.co.uk"},
+                                {"name": "sub.example.org", "type": "NS", "content": "ns2.mydnshost.co.uk"}
+                            ],
+                            "DS": [
+                                {"name": "sub.example.org", "type": "DS", "content": "49415 8 2 F71168B360BBBA5A04360C813691C5533EBE1ABA90133FA399F231690764CD18"}
+                            ],
+                            "glue": []
+                        },
+                        "hasConflicts": false,
+                        "conflicts": [],
+                        "canFix": true
+                    }
+                }
+            }
+
++ Response 400 (application/json)
+    + Body
+
+            {
+                "respid": "6b135c9ecdef0",
+                "method": "domains/sub.example.org/delegation",
+                "error": "The parent domain already has records at or below sub.example.org which need to be deleted first.",
+                "errorData": [
+                    "sub.example.org A 192.0.2.1"
+                ]
             }
 
