@@ -92,6 +92,14 @@
 		}
 	});
 
+	$router->get('/system/datavalue/maxZoneTTL', new class extends RouterMethod {
+		function run() {
+			$this->getContextKey('response')->set('maxZoneTTL', getSystemMaxZoneTTL());
+
+			return TRUE;
+		}
+	});
+
 	$router->get('/system/datavalue/importTypes', new class extends RouterMethod {
 		function run() {
 			$this->getContextKey('response')->set('importTypes', ['bind', 'tinydns']);
