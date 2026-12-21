@@ -71,7 +71,7 @@
 				// which decided which keys are good enough for this type of
 				// elevation.
 				if (WebAuthn::checkChallengeResponse($db, 'elevate', $user, $data['data']['webauthn']) === FALSE) {
-					$this->getContextKey('response')->sendError('Invalid security key or passkey.');
+					$this->getContextKey('response')->sendError('Invalid passkey.');
 				}
 			} else if ($elevationType === '2fa') {
 				if (!isset($data['data']['code']) || empty($data['data']['code'])) {
@@ -153,7 +153,7 @@
 			$purpose = isset($_REQUEST['purpose']) ? $_REQUEST['purpose'] : '';
 
 			if ($this->hasContextKey('domainkey') || !WebAuthn::isAvailable()) {
-				$this->getContextKey('response')->sendError('Security keys and passkeys are not available.');
+				$this->getContextKey('response')->sendError('Passkeys are not available.');
 			}
 
 			// Anything that would otherwise need a password needs a passkey
@@ -173,7 +173,7 @@
 
 			$keys = WebAuthn::getUsableKeys($db, $user, $passwordEquivalent);
 			if (empty($keys)) {
-				$this->getContextKey('response')->sendError('No usable security keys or passkeys.');
+				$this->getContextKey('response')->sendError('No usable passkeys.');
 			}
 
 			$this->getContextKey('response')->data(WebAuthn::createChallenge($purpose, $user, $keys, $passwordEquivalent));
