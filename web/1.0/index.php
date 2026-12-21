@@ -433,6 +433,10 @@
 					$context['impersonatorkey'] = $context['key'];
 					unset($context['key']);
 				}
+				if (isset($context['passkey'])) {
+					$context['impersonatorpasskey'] = $context['passkey'];
+					unset($context['passkey']);
+				}
 				$context['impersonator'] = $user;
 
 				// Reset access to that of the user.

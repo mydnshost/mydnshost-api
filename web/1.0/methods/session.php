@@ -9,6 +9,12 @@
 		}
 
 		function get() {
+			// A session only knows who it is for, so one created while
+			// impersonating would look like the user had logged in themselves.
+			if ($this->hasContextKey('impersonator')) {
+				$this->getContextKey('response')->sendError('Sessions can not be created while impersonating.');
+			}
+
 			session_start(['use_cookies' => '0', 'cache_limiter' => '']);
 			$_SESSION['access'] = $this->getContextKey('access');
 			if ($this->hasContextKey('domainkey')) {
@@ -261,6 +267,12 @@
 		}
 
 		function get() {
+			// A token only knows who it is for, so one created while
+			// impersonating would look like the user had logged in themselves.
+			if ($this->hasContextKey('impersonator')) {
+				$this->getContextKey('response')->sendError('Tokens can not be created while impersonating.');
+			}
+
 			$payload = [
 				'iat' => time(),
 				'exp' => time() + 3600,
