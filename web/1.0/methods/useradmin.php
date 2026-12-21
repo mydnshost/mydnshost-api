@@ -686,7 +686,7 @@
 
 			foreach ($keys ?: [] as $key) {
 				if ($key->isExpiredWebAuthnRegistration()) {
-					$this->doDelete2FAKey($user, $key);
+					$this->doDelete2FAKey($user, $key, true);
 				}
 			}
 		}
@@ -897,17 +897,11 @@
 				$this->getContextKey('response')->sendError('Key has already been verified.');
 			}
 
+			// This also activates the key if it is valid.
 			try {
 				$key->verifyWebAuthnRegistration($user, $data['data']['attestation']);
 			} catch (Throwable $ex) {
 				$this->getContextKey('response')->sendError('Invalid attestation provided for verification.', $ex->getMessage());
-			}
-
-			// Activate the key once verified.
-			$key->setActive(true);
-			if (!$key->isOneTime()) { $key->setLastUsed(time()); }
-			if (!$key->save()) {
-				$this->getContextKey('response')->sendError('Error verifying key.');
 			}
 
 			EventQueue::get()->publish('2fa.verified', [$user->getID(), $key->getID()]);
@@ -918,14 +912,23 @@
 			return TRUE;
 		}
 
-		private function doDelete2FAKey($user, $key) {
+		/**
+		 * Delete a 2FA key, and let everything else know if we did.
+		 *
+		 * @param $user User the key belongs to.
+		 * @param $key Key to delete.
+		 * @param $pendingOnly Only delete the key if it has still not been
+		 *                     verified by the time we come to delete it.
+		 * @return True if the key was deleted.
+		 */
+		private function doDelete2FAKey($user, $key, $pendingOnly = false) {
 			$keyID = $key->getID();
 			$keyInfo = $key->toArray();
 			unset($keyInfo['user_id']);
 			unset($keyInfo['key']);
 			unset($keyInfo['internal']);
 			unset($keyInfo['internaldata']);
-			$deleted = $key->delete();
+			$deleted = $pendingOnly ? $key->deleteIfPending() : $key->delete();
 
 			if ($deleted) {
 				EventQueue::get()->publish('2fa.deleted', [$user->getID(), $keyID, json_encode($keyInfo)]);
@@ -938,11 +941,12 @@
 			// Lets a client tidy up after a key that it failed to verify,
 			// without removing it if it turns out that it actually did.
 			$data = $this->getContextKey('data');
-			if (isset($data['data']['pendingonly']) && parseBool($data['data']['pendingonly']) && $key->isActive()) {
+			$pendingOnly = isset($data['data']['pendingonly']) && parseBool($data['data']['pendingonly']);
+
+			$deleted = $this->doDelete2FAKey($user, $key, $pendingOnly);
+			if ($pendingOnly && !$deleted) {
 				$this->getContextKey('response')->sendError('Key has been verified.');
 			}
-
-			$deleted = $this->doDelete2FAKey($user, $key);
 			$this->getContextKey('response')->data(['deleted' => $deleted]);
 
 			// We never told the user about security keys or passkeys that
