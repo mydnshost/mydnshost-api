@@ -935,6 +935,13 @@
 		}
 
 		protected function delete2FAKey($user, $key) {
+			// Lets a client tidy up after a key that it failed to verify,
+			// without removing it if it turns out that it actually did.
+			$data = $this->getContextKey('data');
+			if (isset($data['data']['pendingonly']) && parseBool($data['data']['pendingonly']) && $key->isActive()) {
+				$this->getContextKey('response')->sendError('Key has been verified.');
+			}
+
 			$deleted = $this->doDelete2FAKey($user, $key);
 			$this->getContextKey('response')->data(['deleted' => $deleted]);
 
