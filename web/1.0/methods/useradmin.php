@@ -412,6 +412,10 @@
 					$this->getContextKey('response')->set('pending', 'You need to provide a confirmation code to delete yourself.');
 					$this->getContextKey('response')->set('confirmCode', $wantedCode);
 					$this->getContextKey('response')->set('twofactor', count($keys) > 0);
+					$hasCodeKey = false;
+					foreach ($keys as $key) { if ($key->isCode()) { $hasCodeKey = true; } }
+					$this->getContextKey('response')->set('twofactorcode', $hasCodeKey);
+					$this->getContextKey('response')->set('webauthn', count(WebAuthn::getUsableKeys($this->getContextKey('db'), $user)) > 0);
 					$this->getContextKey('response')->send();
 
 					return;
@@ -422,7 +426,11 @@
 					$valid = true;
 					if (count($keys) > 0) {
 						$valid = false;
-						if ($twoFactorCode !== NULL) {
+						$data = $this->getContextKey('data');
+						if (isset($data['data']['webauthn'])) {
+							// Response to a challenge from /session/webauthn/challenge
+							$valid = WebAuthn::checkChallengeResponse($this->getContextKey('db'), 'delete', $user, $data['data']['webauthn']) !== FALSE;
+						} else if ($twoFactorCode !== NULL) {
 							foreach ($keys as $key) {
 								if ($key->verify($twoFactorCode, 1)) {
 									$valid = true;
@@ -588,6 +596,8 @@
 		}
 
 		protected function get2FAKeys($user) {
+			$this->removeExpired2FAKeys($user);
+
 			$keys = TwoFactorKey::getSearch($this->getContextKey('db'))->where('user_id', $user->getID())->find('id');
 
 			$result = [];
@@ -650,6 +660,45 @@
 			return TRUE;
 		}
 
+		/**
+		 * Security keys and passkeys are login credentials that only need
+		 * a browser to create, so they can only be registered by the user
+		 * themselves, in person. Not by API Keys or by admins.
+		 *
+		 * @param $user User the key is for.
+		 */
+		private function checkCanRegisterWebAuthn($user) {
+			$inPerson = !$this->hasContextKey('key') && !$this->hasContextKey('domainkey') && !$this->hasContextKey('impersonator');
+
+			if (!$inPerson || $this->getContextKey('user')->getID() !== $user->getID()) {
+				$this->getContextKey('response')->sendError('Keys of this type can only be added by the user themselves.');
+			}
+		}
+
+		/**
+		 * Remove any security keys or passkeys that were never verified
+		 * before their challenge expired.
+		 *
+		 * @param $user User to remove keys for.
+		 */
+		private function removeExpired2FAKeys($user) {
+			$keys = TwoFactorKey::getSearch($this->getContextKey('db'))->where('user_id', $user->getID())->where('active', 'false')->find();
+
+			foreach ($keys ?: [] as $key) {
+				if ($key->isExpiredWebAuthnRegistration()) {
+					$this->doDelete2FAKey($user, $key);
+				}
+			}
+		}
+
+		private function send2FAKeyMail($user, $key, $template, $reason) {
+			$te = TemplateEngine::get();
+			$te->setVar('user', $user);
+			$te->setVar('twofactorkey', $key);
+			[$subject, $message, $htmlmessage] = templateToMail($te, $template);
+			EventQueue::get()->publish('mail.send', [$user->getEmail(), $subject, $message, $htmlmessage, $reason]);
+		}
+
 		protected function create2FAKey($user) {
 			$key = (new TwoFactorKey($this->getContextKey('db')))->setUserID($user->getID())->setCreated(time());
 
@@ -666,6 +715,11 @@
 				if (!$user->getPermission($perm)) {
 					$this->getContextKey('response')->sendError('Error creating key: Missing permission "' . $perm . '"');
 				}
+			}
+
+			if ($key->isWebAuthn()) {
+				$this->checkCanRegisterWebAuthn($user);
+				$this->removeExpired2FAKeys($user);
 			}
 
 			try {
@@ -735,12 +789,15 @@
 						$this->getContextKey('response')->sendError('Error updating key.');
 					}
 				} else {
+					if ($isCreate && $key->isWebAuthn()) {
+						// What the client needs to give to
+						// navigator.credentials.create() to be able to
+						// verify this key.
+						$k['options'] = WebAuthn::optionsToArray($key->getWebAuthnRegistrationOptions($user));
+					}
 					$this->getContextKey('response')->data($k);
 				}
 
-				$te = TemplateEngine::get();
-				$te->setVar('user', $user);
-				$te->setVar('twofactorkey', $key);
 				if ($isCreate) {
 					$keyInfo = $key->toArray();
 					unset($keyInfo['user_id']);
@@ -748,9 +805,11 @@
 					unset($keyInfo['internal']);
 					unset($keyInfo['internaldata']);
 					EventQueue::get()->publish('2fa.created', [$user->getID(), $key->getID(), json_encode($keyInfo)]);
-					$template = '2fakey/create.tpl';
-					[$subject, $message, $htmlmessage] = templateToMail($te, $template);
-					EventQueue::get()->publish('mail.send', [$user->getEmail(), $subject, $message, $htmlmessage, '2FA key created']);
+					// Security keys and passkeys don't exist in any useful
+					// way until verified, so we send the mail then.
+					if (!$key->isWebAuthn()) {
+						$this->send2FAKeyMail($user, $key, '2fakey/create.tpl', '2FA key created');
+					}
 				} else {
 					$new2FAState = $key->toArray();
 					unset($new2FAState['user_id']);
@@ -783,6 +842,10 @@
 
 		protected function verify2FAKey($user, $key) {
 			global $config;
+
+			if ($key->isWebAuthn()) {
+				return $this->verifyWebAuthn2FAKey($user, $key);
+			}
 
 			$data = $this->getContextKey('data');
 			if (!isset($data['data']) || !is_array($data['data']) || !isset($data['data']['code'])) {
@@ -818,7 +881,40 @@
 			return TRUE;
 		}
 
-		protected function delete2FAKey($user, $key) {
+		private function verifyWebAuthn2FAKey($user, $key) {
+			$this->checkCanRegisterWebAuthn($user);
+
+			$data = $this->getContextKey('data');
+			if (!isset($data['data']['attestation']) || !is_array($data['data']['attestation'])) {
+				$this->getContextKey('response')->sendError('No attestation provided for verification.');
+			}
+
+			if ($key->isActive()) {
+				$this->getContextKey('response')->sendError('Key has already been verified.');
+			}
+
+			try {
+				$key->verifyWebAuthnRegistration($user, $data['data']['attestation']);
+			} catch (Throwable $ex) {
+				$this->getContextKey('response')->sendError('Invalid attestation provided for verification.', $ex->getMessage());
+			}
+
+			// Activate the key once verified.
+			$key->setActive(true);
+			if (!$key->isOneTime()) { $key->setLastUsed(time()); }
+			if (!$key->save()) {
+				$this->getContextKey('response')->sendError('Error verifying key.');
+			}
+
+			EventQueue::get()->publish('2fa.verified', [$user->getID(), $key->getID()]);
+			$this->send2FAKeyMail($user, $key, '2fakey/create.tpl', '2FA key created');
+
+			$this->getContextKey('response')->data(['success' => 'Valid attestation provided.']);
+
+			return TRUE;
+		}
+
+		private function doDelete2FAKey($user, $key) {
 			$keyID = $key->getID();
 			$keyInfo = $key->toArray();
 			unset($keyInfo['user_id']);
@@ -826,18 +922,23 @@
 			unset($keyInfo['internal']);
 			unset($keyInfo['internaldata']);
 			$deleted = $key->delete();
-			$this->getContextKey('response')->data(['deleted' => $deleted]);
 
 			if ($deleted) {
 				EventQueue::get()->publish('2fa.deleted', [$user->getID(), $keyID, json_encode($keyInfo)]);
 			}
 
-			$te = TemplateEngine::get();
-			$te->setVar('user', $user);
-			$te->setVar('twofactorkey', $key);
-			$template = '2fakey/delete.tpl';
-			[$subject, $message, $htmlmessage] = templateToMail($te, $template);
-			EventQueue::get()->publish('mail.send', [$user->getEmail(), $subject, $message, $htmlmessage, '2FA key deleted']);
+			return $deleted;
+		}
+
+		protected function delete2FAKey($user, $key) {
+			$deleted = $this->doDelete2FAKey($user, $key);
+			$this->getContextKey('response')->data(['deleted' => $deleted]);
+
+			// We never told the user about security keys or passkeys that
+			// were not verified, so don't tell them that they have gone.
+			if (!$key->isWebAuthn() || $key->isActive()) {
+				$this->send2FAKeyMail($user, $key, '2fakey/delete.tpl', '2FA key deleted');
+			}
 
 			return TRUE;
 		}

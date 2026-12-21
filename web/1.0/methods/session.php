@@ -62,7 +62,14 @@
 			$db = $this->getContextKey('db');
 			$elevationType = getAdminElevationType();
 
-			if ($elevationType === '2fa') {
+			if (isset($data['data']['webauthn']) && in_array($elevationType, ['2fa', 'password'])) {
+				// Response to a challenge from /session/webauthn/challenge,
+				// which decided which keys are good enough for this type of
+				// elevation.
+				if (WebAuthn::checkChallengeResponse($db, 'elevate', $user, $data['data']['webauthn']) === FALSE) {
+					$this->getContextKey('response')->sendError('Invalid security key or passkey.');
+				}
+			} else if ($elevationType === '2fa') {
 				if (!isset($data['data']['code']) || empty($data['data']['code'])) {
 					$this->getContextKey('response')->sendError('2FA code is required.');
 				}
@@ -128,6 +135,46 @@
 		}
 	});
 
+	$router->addRoute('GET', '/session/webauthn/challenge', new class extends RouterMethod {
+		function check() {
+			$user = $this->getContextKey('user');
+			if ($user == NULL) {
+				throw new RouterMethod_NeedsAuthentication();
+			}
+		}
+
+		function get() {
+			$user = $this->getContextKey('user');
+			$db = $this->getContextKey('db');
+			$purpose = isset($_REQUEST['purpose']) ? $_REQUEST['purpose'] : '';
+
+			if ($this->hasContextKey('domainkey') || !WebAuthn::isAvailable()) {
+				$this->getContextKey('response')->sendError('Security keys and passkeys are not available.');
+			}
+
+			// Anything that would otherwise need a password needs a passkey
+			// that has verified the user. A security key that hasn't only
+			// proves possession, so can only stand in for a 2FA code.
+			if ($purpose == 'elevate' && getAdminElevationEnabled() && getAdminElevationType() == '2fa') {
+				$passwordEquivalent = false;
+			} else if ($purpose == 'elevate' && getAdminElevationEnabled() && getAdminElevationType() == 'password') {
+				$passwordEquivalent = true;
+			} else if ($purpose == 'delete') {
+				$passwordEquivalent = false;
+			} else {
+				$this->getContextKey('response')->sendError('Unknown purpose.');
+			}
+
+			$keys = WebAuthn::getUsableKeys($db, $user, $passwordEquivalent);
+			if (empty($keys)) {
+				$this->getContextKey('response')->sendError('No usable security keys or passkeys.');
+			}
+
+			$this->getContextKey('response')->data(WebAuthn::createChallenge($purpose, $user, $keys, $passwordEquivalent));
+			return true;
+		}
+	});
+
 	$router->addRoute('GET', '/session/jwt', new class extends RouterMethod {
 		function check() {
 			$user = $this->getContextKey('user');
@@ -181,12 +228,16 @@
 			foreach ($possibleKeys as $key) { if ($key->isUsableKey($user)) { $keys[] = $key; } }
 
 			$hasPushKey = false;
+			$hasCodeKey = false;
+			$hasWebAuthnKey = false;
 
 			foreach ($keys as $key) {
 				if ($key->isPush()) { $hasPushKey = true; }
+				if ($key->isCode()) { $hasCodeKey = true; }
+				if ($key->isWebAuthn()) { $hasWebAuthnKey = true; }
 			}
 
-			$this->getContextKey('response')->data(['hasPushKey' => $hasPushKey]);
+			$this->getContextKey('response')->data(['hasPushKey' => $hasPushKey, 'hasCodeKey' => $hasCodeKey, 'hasWebAuthnKey' => $hasWebAuthnKey]);
 			return true;
 		}
 	});

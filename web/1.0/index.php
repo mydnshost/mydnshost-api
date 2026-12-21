@@ -263,6 +263,7 @@
 			if (count($keys) > 0) {
 				$valid = false;
 				$testCode = isset($_SERVER['HTTP_X_2FA_KEY']) ? $_SERVER['HTTP_X_2FA_KEY'] : NULL;
+				$webauthnResponse = isset($_SERVER['HTTP_X_2FA_WEBAUTHN']) ? $_SERVER['HTTP_X_2FA_WEBAUTHN'] : NULL;
 				$tryPush = isset($_SERVER['HTTP_X_2FA_PUSH']) && parseBool($_SERVER['HTTP_X_2FA_PUSH']) && $user->getPermission('2fa_push');
 
 				if ($testCode !== NULL) {
@@ -273,6 +274,16 @@
 							saveKnownDevice($user, $context);
 							break;
 						}
+					}
+					$errorExtraData = '2FA key invalid.';
+					$resp->setHeader('login_error', '2fa_invalid');
+				} else if ($webauthnResponse !== NULL) {
+					// Response to a challenge we gave out earlier, which is
+					// base64url encoded json.
+					$webauthnResponse = json_decode(WebAuthn::base64UrlDecode($webauthnResponse), true);
+					if (WebAuthn::checkChallengeResponse($context['db'], 'login2fa', $user, $webauthnResponse) !== FALSE) {
+						$valid = true;
+						saveKnownDevice($user, $context);
 					}
 					$errorExtraData = '2FA key invalid.';
 					$resp->setHeader('login_error', '2fa_invalid');
@@ -297,12 +308,34 @@
 					$errorExtraData = '2FA key required.';
 					$resp->setHeader('login_error', '2fa_required');
 
+					foreach ($keys as $key) {
+						if ($key->isCode()) {
+							$resp->setHeader('2fa_code', '2fa code supported');
+							break;
+						}
+					}
+
 					if ($user->getPermission('2fa_push')) {
 						foreach ($keys as $key) {
 							if ($key->isPush()) {
 								$resp->setHeader('2fa_push', '2fa push supported');
 								break;
 							}
+						}
+					}
+
+					$webauthnKeys = [];
+					foreach ($keys as $key) { if ($key->isWebAuthn()) { $webauthnKeys[] = $key; } }
+
+					if (!empty($webauthnKeys)) {
+						$resp->setHeader('2fa_webauthn', '2fa webauthn supported');
+
+						// Only give out a challenge when asked for one, not on
+						// every password-only request.
+						if (isset($_SERVER['HTTP_X_2FA_WEBAUTHN_CHALLENGE']) && parseBool($_SERVER['HTTP_X_2FA_WEBAUTHN_CHALLENGE'])) {
+							try {
+								$resp->setHeader('2fa_webauthn_options', WebAuthn::createChallenge('login2fa', $user, $webauthnKeys, false));
+							} catch (Exception $ex) { }
 						}
 					}
 				}
