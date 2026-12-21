@@ -151,7 +151,7 @@
 		$authPayload = [];
 
 
-		if ($hasBearer && ReallySimpleJWT\Token::validate($bearerToken, getJWTSecret())) {
+		if ($hasBearer && ReallySimpleJWT\Token::validate($bearerToken, getJWTSecret()) && ReallySimpleJWT\Token::validateExpiration($bearerToken)) {
 			$authPayload = ReallySimpleJWT\Token::getPayload($bearerToken, getJWTSecret());
 		} else if ($hasSessionID) {
 			session_id($_SERVER['HTTP_X_SESSION_ID']);
