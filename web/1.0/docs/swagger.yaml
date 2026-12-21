@@ -84,6 +84,81 @@ info:
     will generate a new one for you.
 
 
+    If 2FA is required and was not provided, the request will fail with a
+    `login_error` of `2fa_required` in the response, along with some extra items
+    to say what the account is able to use:
+
+
+    - **2fa_code**: The account has a key that can provide a code for
+    `X-2FA-Key`
+
+
+    - **2fa_push**: The account has a key that supports push, see
+    `/session/2fa_push`
+
+
+    - **2fa_webauthn**: The account has a passkey, see below.
+
+
+    ### Passkeys
+
+
+    Passkeys (WebAuthn credentials) can be added to an account as 2FA Keys. As
+    these need a browser to talk to the passkey, and are tied to the address of
+    the web interface, they are only really of use to the web interface or
+    something that is acting as it.
+
+
+    There are 2 types, which differ only in what they are allowed to do:
+
+
+    - **webauthn**: A non-discoverable credential. This can be used as the 2FA
+    for a login, and in place of a 2FA code elsewhere.
+
+
+    - **passkey**: A discoverable credential that verifies its user (eg with a
+    PIN or biometrics). As well as the above, this can be used to log in without
+    a password, and in place of the password elsewhere.
+
+
+    In all cases, using one is a matter of getting a challenge from the API,
+    passing it to `navigator.credentials.get()` and then giving the API the
+    result (as returned by `toJSON()`) along with the `challengeId` from the
+    challenge. Challenges can be used once, expire after 5 minutes, and can only
+    be used for the purpose they were requested for.
+
+
+    To use one as the 2FA for Basic Auth, request a challenge by making a
+    request that includes:
+
+
+    ```http
+
+    X-2FA-WEBAUTHN-CHALLENGE: 1
+
+    ```
+
+
+    This will fail in the same way as any other request without 2FA, but the
+    response will also include `2fa_webauthn_options` which are the options to
+    pass to `navigator.credentials.get()`
+
+
+    The request can then be repeated with the result, as base64url encoded JSON
+    (`{"challengeId": "...", "credential": {...}}`), in place of a `X-2FA-Key`:
+
+
+    ```http
+
+    X-2FA-WEBAUTHN: eyJjaGFsbGVuZ2VJZCI6IjFhMmIzYzRkLTVlNmY3YTh...
+
+    ```
+
+
+    To log in with just a passkey, see `/session/passkey/challenge`. For
+    anything else, see `/session/webauthn/challenge`.
+
+
     ### API Key Authentication
 
 
@@ -154,7 +229,8 @@ info:
 
 
     Session tokens will expire approximately 15 minutes after they were last
-    used, or if the method used to acquire it becomes invalid.
+    used, or if the method used to acquire it becomes invalid (eg, the password
+    is changed, or the API Key or passkey that was used is removed).
 
 
     ### JWT Authentication
@@ -185,7 +261,7 @@ info:
     (non-GET requests to admin endpoints) require an additional `X-Admin-Token`
     header. This is a short-lived JWT obtained from the `/session/admintoken`
     endpoint by verifying your identity (2FA code or password, depending on
-    server configuration).
+    server configuration, or a passkey).
 
 
     ```http
@@ -556,6 +632,21 @@ paths:
                 value:
                   data:
                     password: my_password
+              example3:
+                value:
+                  data:
+                    webauthn:
+                      challengeId: 1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d
+                      credential:
+                        id: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                        rawId: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                        type: public-key
+                        response:
+                          clientDataJSON: eyJ0eXBlIjoid2ViYXV0aG4uZ2V0Iiw...
+                          authenticatorData: SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ
+                          signature: MEUCIQDx...
+                          userHandle: MQ
+                        clientExtensionResults: {}
             schema:
               type: object
               properties:
@@ -584,16 +675,26 @@ paths:
                     properties:
                       hasPushKey:
                         type: boolean
+                      hasCodeKey:
+                        type: boolean
+                      hasWebAuthnKey:
+                        type: boolean
               example:
                 respid: 60a1b2c3d4e5f
                 method: session/2fa_push/check
                 response:
                   hasPushKey: true
+                  hasCodeKey: true
+                  hasWebAuthnKey: false
       summary: Check if 2FA push is available
       operationId: Check if 2FA push is available
       description: >-
         Checks whether the authenticated user has any active push-capable 2FA
         keys.
+
+
+        This will also say if they have any keys that can provide a code, or any
+        passkeys.
       tags:
         - General
       parameters: []
@@ -655,6 +756,385 @@ paths:
       tags:
         - General
       parameters: []
+  /session/webauthn/challenge:
+    get:
+      responses:
+        '200':
+          description: OK
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  response:
+                    type: object
+                    properties:
+                      challenge:
+                        type: string
+                      timeout:
+                        type: number
+                      rpId:
+                        type: string
+                      allowCredentials:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            type:
+                              type: string
+                            id:
+                              type: string
+                            transports:
+                              type: array
+                              items:
+                                type: string
+                      userVerification:
+                        type: string
+                      challengeId:
+                        type: string
+              example:
+                respid: 6b294d1e9dbe4
+                method: session/webauthn/challenge
+                response:
+                  challenge: 1oLlXguWGsNDceh8VA9MyibTowjYcj0j-NGaIP2-8UI
+                  timeout: 300000
+                  rpId: mydnshost.co.uk
+                  allowCredentials:
+                    - type: public-key
+                      id: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                      transports:
+                        - usb
+                  userVerification: discouraged
+                  challengeId: 1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d
+        '400':
+          description: If the user has no passkeys that can be used for this purpose.
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  error:
+                    type: string
+              example:
+                respid: 6b294d1e9dbe4
+                method: session/webauthn/challenge
+                error: No usable passkeys.
+      summary: Get a challenge for the current user
+      operationId: Get a challenge for the current user
+      description: >-
+        Gets a challenge that one of the current user's passkeys can answer, to
+        prove that it is still them.
+
+
+        The purpose decides where the answer can be used, and which of their
+        passkeys are good enough:
+
+
+        - **elevate**: To get an admin token from `/session/admintoken`. If the
+        server wants a password for this, then only keys of type `passkey` can
+        be used.
+
+
+        - **delete**: In place of a 2FA code when deleting the current user.
+
+
+        - **reauth**: With `/session/webauthn/verify`. Only keys of type
+        `passkey` can be used.
+
+
+        The response is the options to pass to `navigator.credentials.get()`,
+        along with the `challengeId` that needs to be given back with the
+        result.
+      tags:
+        - General
+      parameters:
+        - name: purpose
+          in: query
+          description: What the answer to the challenge will be used for.
+          required: true
+          example: elevate
+          schema:
+            type: string
+  /session/webauthn/verify:
+    post:
+      responses:
+        '200':
+          description: OK
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  response:
+                    type: object
+                    properties:
+                      valid:
+                        type: boolean
+              example:
+                respid: 6b294d1e9dbe4
+                method: session/webauthn/verify
+                response:
+                  valid: true
+        '400':
+          description: Bad Request
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  error:
+                    type: string
+              example:
+                respid: 6b294d1e9dbe4
+                method: session/webauthn/verify
+                error: Invalid passkey.
+      summary: Check that it is still the current user
+      operationId: Check that it is still the current user
+      description: >-
+        Checks the answer to a challenge from `/session/webauthn/challenge` with
+        a purpose of `reauth`.
+
+
+        This doesn't change anything, it is for clients that would otherwise ask
+        for the user's password again before letting them do something.
+      tags:
+        - General
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            example:
+              data:
+                challengeId: 1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d
+                credential:
+                  id: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                  rawId: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                  type: public-key
+                  response:
+                    clientDataJSON: eyJ0eXBlIjoid2ViYXV0aG4uZ2V0Iiw...
+                    authenticatorData: SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ
+                    signature: MEUCIQDx...
+                    userHandle: MQ
+                  clientExtensionResults: {}
+            schema:
+              type: object
+              properties:
+                data:
+                  type: object
+                  properties:
+                    challengeId:
+                      type: string
+                    credential:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        rawId:
+                          type: string
+                        type:
+                          type: string
+                        response:
+                          type: object
+                          properties:
+                            clientDataJSON:
+                              type: string
+                            authenticatorData:
+                              type: string
+                            signature:
+                              type: string
+                            userHandle:
+                              type: string
+                        clientExtensionResults:
+                          type: object
+                          properties: {}
+  /session/passkey/challenge:
+    get:
+      responses:
+        '200':
+          description: OK
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  response:
+                    type: object
+                    properties:
+                      challenge:
+                        type: string
+                      timeout:
+                        type: number
+                      rpId:
+                        type: string
+                      allowCredentials:
+                        type: array
+                        items: {}
+                      userVerification:
+                        type: string
+                      challengeId:
+                        type: string
+              example:
+                respid: 6b2957d5cb15f
+                method: session/passkey/challenge
+                response:
+                  challenge: KxlheyXeOndbDaZVA03KihJOI3tX_OOmhqt9LBggxi4
+                  timeout: 300000
+                  rpId: mydnshost.co.uk
+                  allowCredentials: []
+                  userVerification: required
+                  challengeId: 1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d
+      summary: Get a challenge to log in with
+      operationId: Get a challenge to log in with
+      description: >-
+        Gets a challenge that can be answered by a passkey to log in without a
+        password.
+
+
+        This does not require authentication.
+
+
+        As we don't know who is logging in, the challenge does not list any
+        credentials. The response is the options to pass to
+        `navigator.credentials.get()`, along with the `challengeId` that needs
+        to be given back with the result.
+      tags:
+        - General
+      parameters: []
+  /session/passkey/verify:
+    post:
+      responses:
+        '200':
+          description: OK
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  response:
+                    type: object
+                    properties:
+                      token:
+                        type: string
+              example:
+                respid: 6b2957d5cb15f
+                method: session/passkey/verify
+                response:
+                  token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        '401':
+          description: Unauthorized
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  error:
+                    type: string
+              example:
+                respid: 6b2957d5cb15f
+                method: session/passkey/verify
+                error: Invalid passkey.
+      summary: Log in with a passkey
+      operationId: Log in with a passkey
+      description: >-
+        Checks the answer to a challenge from `/session/passkey/challenge` and
+        gives back a JWT token for the user that the passkey belongs to, in the
+        same way as `/session/jwt` does.
+
+
+        This does not require authentication.
+
+
+        Only keys of type `passkey` can be used, and they must have verified the
+        user.
+
+
+        The token will remain valid for as long as the passkey that was used
+        does.
+      tags:
+        - General
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            example:
+              data:
+                challengeId: 1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d
+                credential:
+                  id: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                  rawId: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                  type: public-key
+                  response:
+                    clientDataJSON: eyJ0eXBlIjoid2ViYXV0aG4uZ2V0Iiw...
+                    authenticatorData: SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ
+                    signature: MEUCIQDx...
+                    userHandle: MQ
+                  clientExtensionResults: {}
+            schema:
+              type: object
+              properties:
+                data:
+                  type: object
+                  properties:
+                    challengeId:
+                      type: string
+                    credential:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        rawId:
+                          type: string
+                        type:
+                          type: string
+                        response:
+                          type: object
+                          properties:
+                            clientDataJSON:
+                              type: string
+                            authenticatorData:
+                              type: string
+                            signature:
+                              type: string
+                            userHandle:
+                              type: string
+                        clientExtensionResults:
+                          type: object
+                          properties: {}
   /forgotpassword:
     post:
       responses:
@@ -1070,6 +1550,11 @@ paths:
         a confirm code that you need to use to perform a confirmed delete.
 
 
+        The response with the confirm code will also say if 2FA will be needed
+        (`twofactor`) and if so, whether that can be a code (`twofactorcode`) or
+        a passkey (`webauthn`).
+
+
         Deleting a user will disassociate them with any domains, but will not
         remove the domains.
       tags:
@@ -1103,7 +1588,10 @@ paths:
                   deleted: 'true'
       summary: Confirm delete the current user
       operationId: Confirm delete the current user
-      description: ''
+      description: >-
+        If the user has 2FA enabled, then the answer to a challenge from
+        `/session/webauthn/challenge` with a purpose of `delete` can be given
+        here, rather than using a 2FA code.
       tags:
         - Users
       parameters:
@@ -1121,6 +1609,54 @@ paths:
           example: c00696d9
           schema:
             type: string
+      requestBody:
+        content:
+          application/json:
+            example:
+              data:
+                webauthn:
+                  challengeId: 1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d
+                  credential:
+                    id: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                    rawId: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                    type: public-key
+                    response:
+                      clientDataJSON: eyJ0eXBlIjoid2ViYXV0aG4uZ2V0Iiw...
+                      authenticatorData: SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ
+                      signature: MEUCIQDx...
+                    clientExtensionResults: {}
+            schema:
+              type: object
+              properties:
+                data:
+                  type: object
+                  properties:
+                    webauthn:
+                      type: object
+                      properties:
+                        challengeId:
+                          type: string
+                        credential:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            rawId:
+                              type: string
+                            type:
+                              type: string
+                            response:
+                              type: object
+                              properties:
+                                clientDataJSON:
+                                  type: string
+                                authenticatorData:
+                                  type: string
+                                signature:
+                                  type: string
+                            clientExtensionResults:
+                              type: object
+                              properties: {}
   /users/{userid}/confirm/{confirmcode}/{twofactorcode}:
     delete:
       responses:
@@ -1766,51 +2302,174 @@ paths:
     post:
       responses:
         '200':
-          description: The response on success will show the newly created key
+          description: >-
+            For a passkey that has not yet been verified, the key is the
+            challenge that it needs to sign.
           headers: {}
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  respid:
-                    type: string
-                  method:
-                    type: string
-                  response:
-                    type: object
+                oneOf:
+                  - type: object
                     properties:
-                      id:
+                      respid:
                         type: string
-                      key:
+                      method:
                         type: string
-                      description:
+                      response:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                          key:
+                            type: string
+                          description:
+                            type: string
+                          created:
+                            type: number
+                          lastused:
+                            type: number
+                          active:
+                            type: boolean
+                          type:
+                            type: string
+                          onetime:
+                            type: boolean
+                          updated:
+                            type: boolean
+                  - type: object
+                    properties:
+                      respid:
                         type: string
-                      created:
-                        type: number
-                      lastused:
-                        type: number
-                      active:
-                        type: boolean
-                      type:
+                      method:
                         type: string
-                      onetime:
-                        type: boolean
-                      updated:
-                        type: boolean
-              example:
-                respid: 591e43b1d0df7
-                method: users/self/2fa
-                response:
-                  id: '6'
-                  key: 7QEAT6ARPO4TKVUC
-                  description: Third Key
-                  created: 1495155633
-                  lastused: 0
-                  active: false
-                  type: rfc6238
-                  onetime: false
-                  updated: true
+                      response:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                          key:
+                            type: string
+                          description:
+                            type: string
+                          created:
+                            type: number
+                          lastused:
+                            type: number
+                          active:
+                            type: boolean
+                          type:
+                            type: string
+                          onetime:
+                            type: boolean
+                          updated:
+                            type: boolean
+                          options:
+                            type: object
+                            properties:
+                              challenge:
+                                type: string
+                              timeout:
+                                type: number
+                              extensions:
+                                type: object
+                                properties:
+                                  credProps:
+                                    type: boolean
+                              rp:
+                                type: object
+                                properties:
+                                  id:
+                                    type: string
+                                  name:
+                                    type: string
+                              user:
+                                type: object
+                                properties:
+                                  id:
+                                    type: string
+                                  name:
+                                    type: string
+                                  displayName:
+                                    type: string
+                              pubKeyCredParams:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                    alg:
+                                      type: number
+                                  required:
+                                    - type
+                                    - alg
+                              authenticatorSelection:
+                                type: object
+                                properties:
+                                  requireResidentKey:
+                                    type: boolean
+                                  userVerification:
+                                    type: string
+                                  residentKey:
+                                    type: string
+                              attestation:
+                                type: string
+                              excludeCredentials:
+                                type: array
+                                items: {}
+              examples:
+                example1:
+                  value:
+                    respid: 591e43b1d0df7
+                    method: users/self/2fa
+                    response:
+                      id: '6'
+                      key: 7QEAT6ARPO4TKVUC
+                      description: Third Key
+                      created: 1495155633
+                      lastused: 0
+                      active: false
+                      type: rfc6238
+                      onetime: false
+                      updated: true
+                example2:
+                  value:
+                    respid: 6b294d722d62f
+                    method: users/self/2fa
+                    response:
+                      id: '7'
+                      key: zi_X6UV6tjDeKRuAzHdkwqqk2nYwYdzLXoMzhM4hohI
+                      description: My Passkey
+                      created: 1798000000
+                      lastused: 0
+                      active: false
+                      type: passkey
+                      onetime: false
+                      updated: true
+                      options:
+                        challenge: zi_X6UV6tjDeKRuAzHdkwqqk2nYwYdzLXoMzhM4hohI
+                        timeout: 300000
+                        extensions:
+                          credProps: true
+                        rp:
+                          id: mydnshost.co.uk
+                          name: MyDNSHost
+                        user:
+                          id: MQ
+                          name: admin@example.org
+                          displayName: Admin User
+                        pubKeyCredParams:
+                          - type: public-key
+                            alg: -7
+                          - type: public-key
+                            alg: -257
+                        authenticatorSelection:
+                          requireResidentKey: true
+                          userVerification: required
+                          residentKey: required
+                        attestation: none
+                        excludeCredentials: []
       summary: Create a new Key
       operationId: Create a new Key
       description: >-
@@ -1818,7 +2477,7 @@ paths:
 
 
         We support multiple types of code, 'rfc6238' (Default), 'plain' and
-        'yubikeyotp'.
+        'yubikeyotp', and 2 types of passkey, 'webauthn' and 'passkey'.
 
 
         If no 'type' data parameter is provided, then 'rfc6238' is assumed.
@@ -1831,6 +2490,15 @@ paths:
         cloud.
 
 
+        For 'webauthn' and 'passkey' (see the Passkeys section under User
+        Authentication for the difference) the response will also include the
+        `options` to pass to `navigator.credentials.create()`, the result of
+        which is then used to verify the key. This must be done within 5
+        minutes, after which the unverified key will be removed. These can only
+        be added by the user themselves when logged in with their password or a
+        passkey, not with an API Key or by an admin.
+
+
         If no 'onetime' data parameter is provided, then 'false' is assumed,
         otherwise the key will only be valid for a single use.
       tags:
@@ -1840,11 +2508,18 @@ paths:
       requestBody:
         content:
           application/json:
-            example:
-              data:
-                description: Third Key
-                type: rfc6238
-                onetime: false
+            examples:
+              example1:
+                value:
+                  data:
+                    description: Third Key
+                    type: rfc6238
+                    onetime: false
+              example2:
+                value:
+                  data:
+                    description: My Passkey
+                    type: passkey
             schema:
               type: object
               properties:
@@ -2089,9 +2764,26 @@ paths:
       requestBody:
         content:
           application/json:
-            example:
-              data:
-                code: '123456'
+            examples:
+              example1:
+                value:
+                  data:
+                    code: '123456'
+              example2:
+                value:
+                  data:
+                    attestation:
+                      id: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                      rawId: npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8
+                      type: public-key
+                      response:
+                        clientDataJSON: eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiw...
+                        attestationObject: o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVik...
+                        transports:
+                          - internal
+                      clientExtensionResults:
+                        credProps:
+                          rk: true
             schema:
               type: object
               properties:
