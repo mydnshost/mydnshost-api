@@ -345,7 +345,7 @@ This does not require authentication.
 
 Only keys of type `passkey` can be used, and they must have verified the user.
 
-The token will remain valid for as long as the passkey that was used does.
+Like any other JWT token it expires after an hour, and can be replaced with a new one from `/session/jwt` before then for as long as the passkey that was used remains valid.
 
 + Request Log in (application/json)
     + Body

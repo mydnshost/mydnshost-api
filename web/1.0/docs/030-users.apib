@@ -617,6 +617,16 @@ This takes the same parameters as create, but will update an existing key.
             }
 
 ### Delete key [DELETE]
+To only delete the key if it has not yet been verified (eg, to tidy up after failing to verify it), `pendingonly` can be given. If the key has been verified then this is an error, and the key is not deleted.
+
++ Request Delete a key only if it has not been verified (application/json)
+    + Body
+
+            {
+                "data": {
+                    "pendingonly": true
+                }
+            }
 
 + Response 200 (application/json)
     + Body
