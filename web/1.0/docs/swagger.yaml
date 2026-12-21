@@ -1083,8 +1083,9 @@ paths:
         user.
 
 
-        The token will remain valid for as long as the passkey that was used
-        does.
+        Like any other JWT token it expires after an hour, and can be replaced
+        with a new one from `/session/jwt` before then for as long as the
+        passkey that was used remains valid.
       tags:
         - General
       parameters: []
@@ -2693,12 +2694,29 @@ paths:
                   deleted: 'true'
       summary: Delete key
       operationId: Delete key
-      description: ''
+      description: >-
+        To only delete the key if it has not yet been verified (eg, to tidy up
+        after failing to verify it), `pendingonly` can be given. If the key has
+        been verified then this is an error, and the key is not deleted.
       tags:
         - Users
       parameters:
         - *ref_5
         - *ref_6
+      requestBody:
+        content:
+          application/json:
+            example:
+              data:
+                pendingonly: true
+            schema:
+              type: object
+              properties:
+                data:
+                  type: object
+                  properties:
+                    pendingonly:
+                      type: boolean
   /users/{userid}/2fa/{keyid}/verify:
     post:
       responses:
