@@ -349,7 +349,7 @@
 						if (isset($_SERVER['HTTP_X_2FA_WEBAUTHN_CHALLENGE']) && parseBool($_SERVER['HTTP_X_2FA_WEBAUTHN_CHALLENGE'])) {
 							try {
 								$resp->setHeader('2fa_webauthn_options', WebAuthn::createChallenge('login2fa', $user, $webauthnKeys, false));
-							} catch (Exception $ex) { }
+							} catch (Throwable $ex) { }
 						}
 					}
 				}
