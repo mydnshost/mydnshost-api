@@ -270,34 +270,7 @@
 						if ($key->isCode() && $key->verify($testCode, 1)) {
 							$valid = true;
 							$key->setLastUsed(time())->save();
-
-							if (isset($_SERVER['HTTP_X_2FA_SAVE_DEVICE']) || isset($_SERVER['HTTP_X_2FA_DEVICE_ID'])) {
-								$device = (new TwoFactorDevice($context['db']))->setUserID($user->getID())->setCreated(time())->setLastUsed(time());
-
-								if (isset($_SERVER['HTTP_X_2FA_DEVICE_ID'])) {
-									$device->setDeviceID($_SERVER['HTTP_X_2FA_DEVICE_ID']);
-									$resp->setHeader('device_id', $_SERVER['HTTP_X_2FA_DEVICE_ID']);
-								} else {
-									$device->setDeviceID(TRUE);
-									$resp->setHeader('device_id', $device->getDeviceID());
-								}
-
-								if (isset($_SERVER['HTTP_X_2FA_SAVE_DEVICE']) && !empty($_SERVER['HTTP_X_2FA_SAVE_DEVICE']) && $_SERVER['HTTP_X_2FA_SAVE_DEVICE'] != '.') {
-									$device->setDescription($_SERVER['HTTP_X_2FA_SAVE_DEVICE']);
-								} else {
-									$device->setDescription('Device ID: ' . $device->getDeviceID());
-								}
-								$resp->setHeader('device_name', $device->getDescription());
-								try {
-									$device->validate();
-									$device->save();
-
-									$context['device'] = $device;
-								} catch (Execption $ex) {
-									$resp->removeHeader('device_name');
-									$resp->removeHeader('device_id');
-								}
-							}
+							saveKnownDevice($user, $context);
 							break;
 						}
 					}
