@@ -176,8 +176,19 @@
 			}
 
 			if (isset($authPayload['nonce'])) {
-				if ($authPayload['nonce'] != $user->getPasswordNonce()) {
+				if ($user === FALSE || $authPayload['nonce'] != $user->getPasswordNonce()) {
 					// Password changed, so session is no longer valid.
+					$user = FALSE;
+				}
+			}
+
+			$passkey = FALSE;
+			if (isset($authPayload['passkeyid'])) {
+				$passkey = ($user !== FALSE) ? TwoFactorKey::loadFromUserKey($context['db'], $user->getID(), $authPayload['passkeyid']) : FALSE;
+
+				if ($passkey === FALSE || $passkey->getType() != 'passkey' || !$passkey->isUsableKey($user)) {
+					// Passkey that logged in can no longer be used, so
+					// session is no longer valid.
 					$user = FALSE;
 				}
 			}
@@ -194,6 +205,9 @@
 				$context['access'] = getAccessPermissions($user, ($key == false ? null : $key), false);
 				if ($key != false) {
 					$context['key'] = $key;
+				}
+				if ($passkey !== FALSE) {
+					$context['passkey'] = $passkey;
 				}
 			}
 		} else if (isset($authPayload['domainkey']) && isset($authPayload['access'])) {

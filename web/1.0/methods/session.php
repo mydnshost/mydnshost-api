@@ -18,6 +18,9 @@
 				if ($this->hasContextKey('key')) {
 					$_SESSION['keyid'] = $this->getContextKey('key')->getID();
 				}
+				if ($this->hasContextKey('passkey')) {
+					$_SESSION['passkeyid'] = $this->getContextKey('passkey')->getID();
+				}
 			}
 			session_commit();
 
@@ -33,6 +36,7 @@
 				unset($_SESSION['domainkey']);
 				unset($_SESSION['access']);
 				unset($_SESSION['keyid']);
+				unset($_SESSION['passkeyid']);
 				session_destroy();
 				session_commit();
 
@@ -161,6 +165,8 @@
 				$passwordEquivalent = true;
 			} else if ($purpose == 'delete') {
 				$passwordEquivalent = false;
+			} else if ($purpose == 'reauth') {
+				$passwordEquivalent = true;
 			} else {
 				$this->getContextKey('response')->sendError('Unknown purpose.');
 			}
@@ -171,6 +177,77 @@
 			}
 
 			$this->getContextKey('response')->data(WebAuthn::createChallenge($purpose, $user, $keys, $passwordEquivalent));
+			return true;
+		}
+	});
+
+	$router->post('/session/webauthn/verify', new class extends RouterMethod {
+		function check() {
+			$user = $this->getContextKey('user');
+			if ($user == NULL) {
+				throw new RouterMethod_NeedsAuthentication();
+			}
+		}
+
+		function run() {
+			$data = $this->getContextKey('data');
+
+			// Lets a client check that it is still the user using it, in
+			// the same way that it could by trying their password again.
+			$valid = isset($data['data']) && WebAuthn::checkChallengeResponse($this->getContextKey('db'), 'reauth', $this->getContextKey('user'), $data['data']) !== FALSE;
+			if (!$valid) {
+				$this->getContextKey('response')->sendError('Invalid passkey.');
+			}
+
+			$this->getContextKey('response')->data(['valid' => true]);
+			return true;
+		}
+	});
+
+	$router->get('/session/passkey/challenge', new class extends RouterMethod {
+		function run() {
+			if (!WebAuthn::isAvailable()) {
+				$this->getContextKey('response')->sendError('Passkeys are not available.');
+			}
+
+			// We don't know who this is, so can't say which passkeys to use.
+			$this->getContextKey('response')->data(WebAuthn::createChallenge('passwordless', FALSE, [], true));
+			return true;
+		}
+	});
+
+	$router->post('/session/passkey/verify', new class extends RouterMethod {
+		function run() {
+			$data = $this->getContextKey('data');
+
+			$result = isset($data['data']) ? WebAuthn::checkUnknownUserChallengeResponse($this->getContextKey('db'), 'passwordless', $data['data']) : FALSE;
+			if ($result === FALSE) {
+				$this->getContextKey('response')->setErrorCode('401', 'Unauthorized');
+				$this->getContextKey('response')->sendError('Invalid passkey.');
+			}
+			[$passkey, $user] = $result;
+
+			// We're not a normal login, so nothing else has checked this.
+			if ($user->isDisabled()) {
+				$reason = $user->getDisabledReason();
+				$this->getContextKey('response')->setErrorCode('403', 'Forbidden');
+				$this->getContextKey('response')->sendError('Access denied.', empty($reason) ? [] : 'Account has been suspended: ' . $reason);
+			}
+
+			// Same as /session/jwt gives out, but tied to the passkey rather
+			// than the password.
+			$payload = [
+				'iat' => time(),
+				'exp' => time() + 3600,
+				'iss' => getSiteName(),
+				'access' => [],
+				'userid' => $user->getID(),
+				'passkeyid' => $passkey->getID(),
+			];
+
+			$token = ReallySimpleJWT\Token::customPayload($payload, getJWTSecret());
+
+			$this->getContextKey('response')->data(['token' => $token]);
 			return true;
 		}
 	});
@@ -195,7 +272,11 @@
 				$payload['domainkey'] = $this->getContextKey('domainkey')->getID();
 			} else {
 				$payload['userid'] = $this->getContextKey('user')->getID();
-				if ($this->hasContextKey('key')) {
+				// A session lasts for as long as the thing that created it is
+				// still valid.
+				if ($this->hasContextKey('passkey')) {
+					$payload['passkeyid'] = $this->getContextKey('passkey')->getID();
+				} else if ($this->hasContextKey('key')) {
 					$payload['keyid'] = $this->getContextKey('key')->getID();
 				} else {
 					// User logged in using a username/password not a key
