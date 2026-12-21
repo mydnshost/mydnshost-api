@@ -30,6 +30,38 @@ X-2FA-DEVICE-ID: 84FDBE2B-0FB2-461C-9E7B-31A2AF5E52F6
 
 If a `X-2FA-DEVICE-ID` is passed alongside the `X-2FA-SAVE-DEVICE` header then that device ID will be used to remember the device, otherwise the API will generate a new one for you.
 
+If 2FA is required and was not provided, the request will fail with a `login_error` of `2fa_required` in the response, along with some extra items to say what the account is able to use:
+
+ - **2fa_code**: The account has a key that can provide a code for `X-2FA-Key`
+ - **2fa_push**: The account has a key that supports push, see `/session/2fa_push`
+ - **2fa_webauthn**: The account has a passkey, see below.
+
+### Passkeys
+Passkeys (WebAuthn credentials) can be added to an account as 2FA Keys. As these need a browser to talk to the passkey, and are tied to the address of the web interface, they are only really of use to the web interface or something that is acting as it.
+
+There are 2 types, which differ only in what they are allowed to do:
+
+ - **webauthn**: A non-discoverable credential. This can be used as the 2FA for a login, and in place of a 2FA code elsewhere.
+ - **passkey**: A discoverable credential that verifies its user (eg with a PIN or biometrics). As well as the above, this can be used to log in without a password, and in place of the password elsewhere.
+
+In all cases, using one is a matter of getting a challenge from the API, passing it to `navigator.credentials.get()` and then giving the API the result (as returned by `toJSON()`) along with the `challengeId` from the challenge. Challenges can be used once, expire after 5 minutes, and can only be used for the purpose they were requested for.
+
+To use one as the 2FA for Basic Auth, request a challenge by making a request that includes:
+
+```http
+X-2FA-WEBAUTHN-CHALLENGE: 1
+```
+
+This will fail in the same way as any other request without 2FA, but the response will also include `2fa_webauthn_options` which are the options to pass to `navigator.credentials.get()`
+
+The request can then be repeated with the result, as base64url encoded JSON (`{"challengeId": "...", "credential": {...}}`), in place of a `X-2FA-Key`:
+
+```http
+X-2FA-WEBAUTHN: eyJjaGFsbGVuZ2VJZCI6IjFhMmIzYzRkLTVlNmY3YTh...
+```
+
+To log in with just a passkey, see `/session/passkey/challenge`. For anything else, see `/session/webauthn/challenge`.
+
 ### API Key Authentication
 If you have a valid API Key, this can be used instead of Basic Auth and offers greater control over what end points can be accessed.
 
@@ -64,7 +96,7 @@ After logging in with one of the above methods, You can obtain a session token f
 X-SESSION-ID: 9pbobqkbiqvhll2ngia8bg0ijd
 ```
 
-Session tokens will expire approximately 15 minutes after they were last used, or if the method used to acquire it becomes invalid.
+Session tokens will expire approximately 15 minutes after they were last used, or if the method used to acquire it becomes invalid (eg, the password is changed, or the API Key or passkey that was used is removed).
 
 ### JWT Authentication
 
@@ -78,7 +110,7 @@ JWT tokens will expire approximately 1 hour after they were issued, or if the me
 
 ## Admin Elevation
 
-When admin elevation is enabled on the server, admin-level write operations (non-GET requests to admin endpoints) require an additional `X-Admin-Token` header. This is a short-lived JWT obtained from the `/session/admintoken` endpoint by verifying your identity (2FA code or password, depending on server configuration).
+When admin elevation is enabled on the server, admin-level write operations (non-GET requests to admin endpoints) require an additional `X-Admin-Token` header. This is a short-lived JWT obtained from the `/session/admintoken` endpoint by verifying your identity (2FA code or password, depending on server configuration, or a passkey).
 
 ```http
 X-Admin-Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...

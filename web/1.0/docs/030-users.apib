@@ -86,6 +86,8 @@ If you have `manage_permissions` you can also pass a map of permissions where th
 ### Delete a specific user [DELETE]
 This will allow a user with the `manage_users` permission to delete the user specified, or allow a user to delete themselves. If self-deleting is enabled and you try to delete the current user, the API will give you a confirm code that you need to use to perform a confirmed delete.
 
+The response with the confirm code will also say if 2FA will be needed (`twofactor`) and if so, whether that can be a code (`twofactorcode`) or a passkey (`webauthn`).
+
 Deleting a user will disassociate them with any domains, but will not remove the domains.
 
 + Response 200 (application/json)
@@ -111,6 +113,30 @@ Deleting a user will disassociate them with any domains, but will not remove the
     + confirmcode: `c00696d9` (required) - The confirm code provided by the initial delete attempt.
 
 ### Confirm delete the current user [DELETE]
+
+If the user has 2FA enabled, then the answer to a challenge from `/session/webauthn/challenge` with a purpose of `delete` can be given here, rather than using a 2FA code.
+
++ Request Confirm with a passkey (application/json)
+    + Body
+
+            {
+                "data": {
+                    "webauthn": {
+                        "challengeId": "1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d",
+                        "credential": {
+                            "id": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                            "rawId": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                            "type": "public-key",
+                            "response": {
+                                "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0Iiw...",
+                                "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+                                "signature": "MEUCIQDx..."
+                            },
+                            "clientExtensionResults": {}
+                        }
+                    }
+                }
+            }
 
 + Response 200 (application/json)
     + Body
@@ -434,13 +460,15 @@ Keys that have not yet been verified will also include the secret to allow a QR 
 ### Create a new Key [POST]
 Create a new 2FA Key.
 
-We support multiple types of code, 'rfc6238' (Default), 'plain' and 'yubikeyotp'.
+We support multiple types of code, 'rfc6238' (Default), 'plain' and 'yubikeyotp', and 2 types of passkey, 'webauthn' and 'passkey'.
 
 If no 'type' data parameter is provided, then 'rfc6238' is assumed.
 
 For 'rfc6238' and 'plain', the secret will be randomly generated.
 
 For 'yubikeyotp' an OTP must be provided that validates against yubico cloud.
+
+For 'webauthn' and 'passkey' (see the Passkeys section under User Authentication for the difference) the response will also include the `options` to pass to `navigator.credentials.create()`, the result of which is then used to verify the key. This must be done within 5 minutes, after which the unverified key will be removed. These can only be added by the user themselves when logged in with their password or a passkey, not with an API Key or by an admin.
 
 If no 'onetime' data parameter is provided, then 'false' is assumed, otherwise the key will only be valid for a single use.
 
@@ -472,6 +500,63 @@ If no 'onetime' data parameter is provided, then 'false' is assumed, otherwise t
                     "type": "rfc6238",
                     "onetime": false,
                     "updated": true
+                }
+            }
+
++ Request Create a passkey (application/json)
+    + Body
+
+            {
+                "data": {
+                    "description": "My Passkey",
+                    "type": "passkey"
+                }
+            }
+
++ Response 200 (application/json)
+    For a passkey that has not yet been verified, the key is the challenge that it needs to sign.
+    + Body
+
+            {
+                "respid": "6b294d722d62f",
+                "method": "users/self/2fa",
+                "response":{
+                    "id": "7",
+                    "key": "zi_X6UV6tjDeKRuAzHdkwqqk2nYwYdzLXoMzhM4hohI",
+                    "description": "My Passkey",
+                    "created": 1798000000,
+                    "lastused": 0,
+                    "active": false,
+                    "type": "passkey",
+                    "onetime": false,
+                    "updated": true,
+                    "options": {
+                        "challenge": "zi_X6UV6tjDeKRuAzHdkwqqk2nYwYdzLXoMzhM4hohI",
+                        "timeout": 300000,
+                        "extensions": {
+                            "credProps": true
+                        },
+                        "rp": {
+                            "id": "mydnshost.co.uk",
+                            "name": "MyDNSHost"
+                        },
+                        "user": {
+                            "id": "MQ",
+                            "name": "admin@example.org",
+                            "displayName": "Admin User"
+                        },
+                        "pubKeyCredParams": [
+                            {"type": "public-key", "alg": -7},
+                            {"type": "public-key", "alg": -257}
+                        ],
+                        "authenticatorSelection": {
+                            "requireResidentKey": true,
+                            "userVerification": "required",
+                            "residentKey": "required"
+                        },
+                        "attestation": "none",
+                        "excludeCredentials": []
+                    }
                 }
             }
 
@@ -559,6 +644,30 @@ This takes the same parameters as create, but will update an existing key.
             {
                 "data": {
                     "code": "123456"
+                }
+            }
+
++ Request Verify a passkey (application/json)
+    For keys of type 'webauthn' or 'passkey', the attestation is the result of `navigator.credentials.create()` (as returned by `toJSON()`)
+    + Body
+
+            {
+                "data": {
+                    "attestation": {
+                        "id": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                        "rawId": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                        "type": "public-key",
+                        "response": {
+                            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiw...",
+                            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVik...",
+                            "transports": ["internal"]
+                        },
+                        "clientExtensionResults": {
+                            "credProps": {
+                                "rk": true
+                            }
+                        }
+                    }
                 }
             }
 

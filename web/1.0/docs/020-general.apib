@@ -124,6 +124,30 @@ The returned token should be passed as an `X-Admin-Token` header on subsequent r
                 }
             }
 
++ Request Elevate with a passkey (application/json)
+    This is the answer to a challenge from `/session/webauthn/challenge` with a purpose of `elevate`, and can be used whichever verification method the server is configured for.
+    + Body
+
+            {
+                "data": {
+                    "webauthn": {
+                        "challengeId": "1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d",
+                        "credential": {
+                            "id": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                            "rawId": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                            "type": "public-key",
+                            "response": {
+                                "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0Iiw...",
+                                "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+                                "signature": "MEUCIQDx...",
+                                "userHandle": "MQ"
+                            },
+                            "clientExtensionResults": {}
+                        }
+                    }
+                }
+            }
+
 + Response 200 (application/json)
     + Body
 
@@ -150,6 +174,8 @@ The returned token should be passed as an `X-Admin-Token` header on subsequent r
 ### Check if 2FA push is available [GET]
 Checks whether the authenticated user has any active push-capable 2FA keys.
 
+This will also say if they have any keys that can provide a code, or any passkeys.
+
 + Response 200 (application/json)
     + Body
 
@@ -157,7 +183,9 @@ Checks whether the authenticated user has any active push-capable 2FA keys.
                 "respid": "60a1b2c3d4e5f",
                 "method": "session/2fa_push/check",
                 "response": {
-                    "hasPushKey": true
+                    "hasPushKey": true,
+                    "hasCodeKey": true,
+                    "hasWebAuthnKey": false
                 }
             }
 
@@ -188,6 +216,176 @@ This request blocks until the push is approved or times out.
                 "method": "session/2fa_push",
                 "error": "Failed.",
                 "errormore": "2FA Push Failed"
+            }
+
+## Get a passkey challenge [/session/webauthn/challenge{?purpose}]
++ Parameters
+
+    + purpose: `elevate` (required) - What the answer to the challenge will be used for.
+
+### Get a challenge for the current user [GET]
+Gets a challenge that one of the current user's passkeys can answer, to prove that it is still them.
+
+The purpose decides where the answer can be used, and which of their passkeys are good enough:
+
+ - **elevate**: To get an admin token from `/session/admintoken`. If the server wants a password for this, then only keys of type `passkey` can be used.
+ - **delete**: In place of a 2FA code when deleting the current user.
+ - **reauth**: With `/session/webauthn/verify`. Only keys of type `passkey` can be used.
+
+The response is the options to pass to `navigator.credentials.get()`, along with the `challengeId` that needs to be given back with the result.
+
++ Response 200 (application/json)
+    + Body
+
+            {
+                "respid": "6b294d1e9dbe4",
+                "method": "session/webauthn/challenge",
+                "response": {
+                    "challenge": "1oLlXguWGsNDceh8VA9MyibTowjYcj0j-NGaIP2-8UI",
+                    "timeout": 300000,
+                    "rpId": "mydnshost.co.uk",
+                    "allowCredentials": [
+                        {
+                            "type": "public-key",
+                            "id": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                            "transports": ["usb"]
+                        }
+                    ],
+                    "userVerification": "discouraged",
+                    "challengeId": "1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d"
+                }
+            }
+
++ Response 400 (application/json)
+    If the user has no passkeys that can be used for this purpose.
+    + Body
+
+            {
+                "respid": "6b294d1e9dbe4",
+                "method": "session/webauthn/challenge",
+                "error": "No usable passkeys."
+            }
+
+## Verify a passkey [/session/webauthn/verify]
+### Check that it is still the current user [POST]
+Checks the answer to a challenge from `/session/webauthn/challenge` with a purpose of `reauth`.
+
+This doesn't change anything, it is for clients that would otherwise ask for the user's password again before letting them do something.
+
++ Request Verify (application/json)
+    + Body
+
+            {
+                "data": {
+                    "challengeId": "1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d",
+                    "credential": {
+                        "id": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                        "rawId": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                        "type": "public-key",
+                        "response": {
+                            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0Iiw...",
+                            "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+                            "signature": "MEUCIQDx...",
+                            "userHandle": "MQ"
+                        },
+                        "clientExtensionResults": {}
+                    }
+                }
+            }
+
++ Response 200 (application/json)
+    + Body
+
+            {
+                "respid": "6b294d1e9dbe4",
+                "method": "session/webauthn/verify",
+                "response": {
+                    "valid": true
+                }
+            }
+
++ Response 400 (application/json)
+    + Body
+
+            {
+                "respid": "6b294d1e9dbe4",
+                "method": "session/webauthn/verify",
+                "error": "Invalid passkey."
+            }
+
+## Get a passkey login challenge [/session/passkey/challenge]
+### Get a challenge to log in with [GET]
+Gets a challenge that can be answered by a passkey to log in without a password.
+
+This does not require authentication.
+
+As we don't know who is logging in, the challenge does not list any credentials. The response is the options to pass to `navigator.credentials.get()`, along with the `challengeId` that needs to be given back with the result.
+
++ Response 200 (application/json)
+    + Body
+
+            {
+                "respid": "6b2957d5cb15f",
+                "method": "session/passkey/challenge",
+                "response": {
+                    "challenge": "KxlheyXeOndbDaZVA03KihJOI3tX_OOmhqt9LBggxi4",
+                    "timeout": 300000,
+                    "rpId": "mydnshost.co.uk",
+                    "allowCredentials": [],
+                    "userVerification": "required",
+                    "challengeId": "1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d"
+                }
+            }
+
+## Log in with a passkey [/session/passkey/verify]
+### Log in with a passkey [POST]
+Checks the answer to a challenge from `/session/passkey/challenge` and gives back a JWT token for the user that the passkey belongs to, in the same way as `/session/jwt` does.
+
+This does not require authentication.
+
+Only keys of type `passkey` can be used, and they must have verified the user.
+
+The token will remain valid for as long as the passkey that was used does.
+
++ Request Log in (application/json)
+    + Body
+
+            {
+                "data": {
+                    "challengeId": "1a2b3c4d-5e6f7a8b-9c0d1e2f-3a4b5c6d",
+                    "credential": {
+                        "id": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                        "rawId": "npdAXw0P9Xe61BYzQM6rJVJXQTZ-StVjuJIyPXeBKu8",
+                        "type": "public-key",
+                        "response": {
+                            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0Iiw...",
+                            "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+                            "signature": "MEUCIQDx...",
+                            "userHandle": "MQ"
+                        },
+                        "clientExtensionResults": {}
+                    }
+                }
+            }
+
++ Response 200 (application/json)
+    + Body
+
+            {
+                "respid": "6b2957d5cb15f",
+                "method": "session/passkey/verify",
+                "response": {
+                    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                }
+            }
+
++ Response 401 (application/json)
+    + Body
+
+            {
+                "respid": "6b2957d5cb15f",
+                "method": "session/passkey/verify",
+                "error": "Invalid passkey."
             }
 
 ## Forgot Password [/forgotpassword]
