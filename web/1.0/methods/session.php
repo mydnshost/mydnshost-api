@@ -21,11 +21,16 @@
 				$_SESSION['domainkey'] = $this->getContextKey('domainkey')->getID();
 			} else {
 				$_SESSION['userid'] = $this->getContextKey('user')->getID();
-				if ($this->hasContextKey('key')) {
-					$_SESSION['keyid'] = $this->getContextKey('key')->getID();
-				}
+				// A session lasts for as long as the thing that created it is
+				// still valid.
 				if ($this->hasContextKey('passkey')) {
 					$_SESSION['passkeyid'] = $this->getContextKey('passkey')->getID();
+				} else if ($this->hasContextKey('key')) {
+					$_SESSION['keyid'] = $this->getContextKey('key')->getID();
+				} else {
+					// User logged in using a username/password not a key
+					// we want to invalidate sessions if this changes.
+					$_SESSION['nonce'] = $this->getContextKey('user')->getPasswordNonce();
 				}
 			}
 			session_commit();
@@ -43,6 +48,7 @@
 				unset($_SESSION['access']);
 				unset($_SESSION['keyid']);
 				unset($_SESSION['passkeyid']);
+				unset($_SESSION['nonce']);
 				session_destroy();
 				session_commit();
 
