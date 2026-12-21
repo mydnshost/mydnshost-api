@@ -401,7 +401,12 @@
 				$wantedCode = base_convert(crc32($baseCode . '_' . floor((time()) / 60)), 10, 16);
 				$previousCode = base_convert(crc32($baseCode . '_' . floor((time() - 60) / 60)), 10, 16);
 
-				$keys = TwoFactorKey::getSearch($this->getContextKey('db'))->where('user_id', $user->getID())->where('active', 'true')->find('key');
+				$possibleKeys = TwoFactorKey::getSearch($this->getContextKey('db'))->where('user_id', $user->getID())->where('active', 'true')->find('key');
+
+				// Only keys that could be used to log in count, not ones that
+				// have expired or been used up.
+				$keys = [];
+				foreach ($possibleKeys as $key) { if ($key->isUsableKey($user)) { $keys[] = $key; } }
 
 				if (empty($confirmCode)) {
 					$this->getContextKey('response')->set('pending', 'You need to provide a confirmation code to delete yourself.');
