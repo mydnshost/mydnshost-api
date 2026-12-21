@@ -718,6 +718,10 @@
 			}
 
 			if ($key->isWebAuthn()) {
+				if ($key->isOneTime()) {
+					$this->getContextKey('response')->sendError('Error creating key: Keys of this type can not be one time.');
+				}
+
 				$this->checkCanRegisterWebAuthn($user);
 				$this->removeExpired2FAKeys($user);
 			}
