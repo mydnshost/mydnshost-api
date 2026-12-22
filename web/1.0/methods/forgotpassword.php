@@ -13,7 +13,7 @@
 			$successMessage = ['success' => 'Password reset was submitted. If the email address you entered matched a valid account then you will get an email with further instructions.'];
 
 			$user = User::loadFromEmail($this->getContextKey('db'), $data['data']['email']);
-			if ($user == FALSE || $user->isDisabled()) {
+			if ($user == FALSE || $user->isDisabled() || $user->getPermission('admin_managed_user')) {
 				$this->getContextKey('response')->data($successMessage);
 				return TRUE;
 				// $this->getContextKey('response')->sendError('Invalid user');
@@ -60,7 +60,7 @@
 				$this->getContextKey('response')->sendError('Invalid user');
 			}
 
-			if (empty($user->getVerifyCode()) || $user->isDisabled()) {
+			if (empty($user->getVerifyCode()) || $user->isDisabled() || $user->getPermission('admin_managed_user')) {
 				$this->getContextKey('response')->sendError('User does not require password reset.');
 			}
 
