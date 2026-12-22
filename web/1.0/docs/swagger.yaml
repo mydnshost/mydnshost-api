@@ -159,6 +159,37 @@ info:
     anything else, see `/session/webauthn/challenge`.
 
 
+    ### SSO
+
+
+    Servers can be configured to let users log in with an external OpenID
+    Connect provider. The available providers can be found with the
+    `ssoProviders` datavalue.
+
+
+    A user who does this is linked to their account at that provider, and it
+    becomes the only way for them to log in. They have no password, any 2FA keys
+    or passkeys that they had can't be used, and their email address (and
+    optionally their permissions and access to domains) comes from the provider.
+    API Keys still work as normal.
+
+
+    As with passkeys this needs a browser, so is only really of use to the web
+    interface or something that is acting as it. See `/session/sso/start`.
+
+
+    If the provider says that a user is no longer allowed to log in then nothing
+    can authenticate as them, including their API Keys, until they next log in
+    with it. If this was because they no longer have an entitlement that the
+    server requires, then it also ends by itself some time after they are given
+    it back. A user is also treated this way if the server has not been able to
+    check with the provider for 7 days, until it manages to or they next log in.
+    The same applies to everyone who is linked to a provider that has been
+    removed from the server, until it is added back or they are unlinked. Any
+    requests will fail as if they were not authenticated, with a `login_error`
+    of `sso_stale`.
+
+
     ### API Key Authentication
 
 
@@ -230,7 +261,8 @@ info:
 
     Session tokens will expire approximately 15 minutes after they were last
     used, or if the method used to acquire it becomes invalid (eg, the password
-    is changed, or the API Key or passkey that was used is removed).
+    is changed, or the API Key or passkey that was used is removed, or the user
+    is unlinked from the SSO provider that they logged in with).
 
 
     ### JWT Authentication
@@ -261,7 +293,8 @@ info:
     (non-GET requests to admin endpoints) require an additional `X-Admin-Token`
     header. This is a short-lived JWT obtained from the `/session/admintoken`
     endpoint by verifying your identity (2FA code or password, depending on
-    server configuration, or a passkey).
+    server configuration, or a passkey). Users who log in with SSO use
+    `/session/sso/start` for this instead.
 
 
     ```http
@@ -1136,6 +1169,214 @@ paths:
                         clientExtensionResults:
                           type: object
                           properties: {}
+  /session/sso/start:
+    post:
+      responses:
+        '200':
+          description: OK
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  response:
+                    type: object
+                    properties:
+                      url:
+                        type: string
+                      state:
+                        type: string
+              example:
+                respid: 6b2a62331353e
+                method: session/sso/start
+                response:
+                  url: >-
+                    https://sso.example.org/application/o/authorize/?response_type=code&client_id=...
+                  state: >-
+                    6f1c0e8d0f3b4a7f8f0c4f3c0b6a4d0e5b1f7a2c9d8e3f4a5b6c7d8e9f0a1b2c
+        '400':
+          description: Bad Request
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  error:
+                    type: string
+              example:
+                respid: 6b2a62331353e
+                method: session/sso/start
+                error: Unknown SSO provider.
+      summary: Get a URL to send a user to an SSO provider with
+      operationId: Get a URL to send a user to an SSO provider with
+      description: >-
+        This is used for anything that needs a user to go to their SSO provider.
+        Once they have done so, the provider will send them back to
+        `/sso/{provider}/callback` on the web interface with a `state` and a
+        `code`, which can be given to `/session/sso/callback` within 15 minutes.
+
+
+        The purpose decides what it can be used for:
+
+
+        - **login**: Log in. This is the only one that does not require
+        authentication, and is the default.
+
+
+        - **link**: Link the current user to an account at the provider, which
+        will then be the only way for them to log in.
+
+
+        - **reauth**: Check that it is still the current user.
+
+
+        - **elevate**: Get an admin token, for users that can't get one from
+        `/session/admintoken`.
+
+
+        Other than for `login`, this can't be used with an API Key or while
+        impersonating someone.
+
+
+        Whatever starts this must make sure that the `state` comes back to the
+        same browser that it was started for.
+      tags:
+        - General
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            example:
+              data:
+                provider: authentik
+                purpose: login
+            schema:
+              type: object
+              properties:
+                data:
+                  type: object
+                  properties:
+                    provider:
+                      type: string
+                    purpose:
+                      type: string
+  /session/sso/callback:
+    post:
+      responses:
+        '200':
+          description: OK
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  response:
+                    type: object
+                    properties:
+                      token:
+                        type: string
+                      created:
+                        type: boolean
+                      linked:
+                        type: boolean
+                      emailconflict:
+                        nullable: true
+              example:
+                respid: 6b2a62331353e
+                method: session/sso/callback
+                response:
+                  token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                  created: false
+                  linked: false
+                  emailconflict: null
+        '401':
+          description: Unauthorized
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  error:
+                    type: string
+              example:
+                respid: 6b2a62331353e
+                method: session/sso/callback
+                error: You do not have an account here.
+      summary: Finish something that was started with /session/sso/start
+      operationId: Finish something that was started with /session/sso/start
+      description: >-
+        The provider and purpose must be the same as they were started with, as
+        must the user if there was one. This only works once.
+
+
+        For `login` and `link` this gives back a JWT token, in the same way as
+        `/session/jwt` does. This can be replaced with a new one from
+        `/session/jwt` before it expires, for as long as the provider still
+        allows the user to log in. After a `link`, anything that was previously
+        logged in as the user no longer is. There is also:
+
+
+        - **created**: This was a new user.
+
+
+        - **linked**: The user was linked to the provider by this.
+
+
+        - **emailconflict**: The email address that the user has at the
+        provider, if we could not use it because another user already is.
+        Otherwise `null`.
+
+
+        For `elevate` this gives back an `admintoken` in the same way as
+        `/session/admintoken` does, and for `reauth` it only says if it was
+        `valid`.
+      tags:
+        - General
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            example:
+              data:
+                provider: authentik
+                purpose: login
+                state: >-
+                  6f1c0e8d0f3b4a7f8f0c4f3c0b6a4d0e5b1f7a2c9d8e3f4a5b6c7d8e9f0a1b2c
+                code: d2a84f1b2c3d4e5f
+            schema:
+              type: object
+              properties:
+                data:
+                  type: object
+                  properties:
+                    provider:
+                      type: string
+                    purpose:
+                      type: string
+                    state:
+                      type: string
+                    code:
+                      type: string
   /forgotpassword:
     post:
       responses:
@@ -1168,6 +1409,11 @@ paths:
       description: >-
         This will cause an email to be sent to the user with a link to click on
         to reset their password.
+
+
+        Users who log in with SSO do not have a password so will not be sent
+        anything, and neither will those with the `admin_managed_user`
+        permission, as their password is set for them.
       tags:
         - General
       parameters: []
@@ -1418,6 +1664,27 @@ paths:
       description: >-
         Returns complete information about the requested user if the user has
         permission to see the requested user.
+
+
+        Users who log in with SSO will also have an `sso` key:
+
+
+        - **provider**, **name**: ID and name of the provider.
+
+
+        - **available**: Is the provider still configured? If not then nothing
+        can authenticate as them, including their API Keys.
+
+
+        - **stale**: Has the provider said that they are no longer allowed to
+        log in, or not been able to say either way for too long?
+
+
+        - **lastlogin**: When they last logged in.
+
+
+        - **managedpermissions**: Permissions that are controlled by the
+        provider, so can't be changed.
       tags:
         - Users
       parameters:
@@ -1497,6 +1764,11 @@ paths:
         grant/revoke the permission. Permissions not given will be left
         unchanged. The meta-permission of `all` can be used to set the value of
         all permissions.
+
+
+        For users who log in with SSO, changes to the email address or password
+        are ignored, and changing any permissions that are controlled by the
+        provider is an error.
       tags:
         - Users
       parameters:
@@ -1913,6 +2185,72 @@ paths:
                   properties:
                     acceptterms:
                       type: string
+  /users/{userid}/sso:
+    delete:
+      responses:
+        '200':
+          description: OK
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  response:
+                    type: object
+                    properties:
+                      unlinked:
+                        type: boolean
+              example:
+                respid: 6b2a62331353e
+                method: users/2/sso
+                response:
+                  unlinked: true
+        '400':
+          description: Bad Request
+          headers: {}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  respid:
+                    type: string
+                  method:
+                    type: string
+                  error:
+                    type: string
+              example:
+                respid: 6b2a62331353e
+                method: users/2/sso
+                error: User is not linked to an SSO provider.
+      summary: Unlink a user from their SSO provider
+      operationId: Unlink a user from their SSO provider
+      description: >-
+        Unlinks a user so that they have a local login again, and emails them to
+        let them know. They are also sent a password reset so that they can set
+        a password, unless they are suspended, have the `admin_managed_user`
+        permission (in which case an admin needs to set one for them) or local
+        logins are disabled. Any 2FA keys or passkeys that they had before they
+        were linked can be used again. They keep the permissions and access to
+        domains that they currently have.
+
+
+        This requires the `manage_users` permission, even for the current user.
+      tags:
+        - Users
+      parameters:
+        - name: userid
+          in: path
+          description: The user ID. This can also be "self" for the current user.
+          required: true
+          example: '2'
+          schema:
+            type: string
   /users/{userid}/keys:
     get:
       responses:
@@ -2474,6 +2812,9 @@ paths:
       summary: Create a new Key
       operationId: Create a new Key
       description: >-
+        This is not possible for users who log in with SSO.
+
+
         Create a new 2FA Key.
 
 
@@ -3589,6 +3930,11 @@ paths:
         you can not set people to have an access level equal or above your own
         (Thus only users with the `manage_domains` permission can set domain
         owners.)
+
+
+        Access that was given to someone by an SSO provider can't be changed.
+        These users have a `managed_by` in `userinfo` when getting the access
+        list, with the name of the provider.
 
 
         There are 5 levels of access (each level has all the access of those
