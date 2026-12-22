@@ -62,6 +62,15 @@ X-2FA-WEBAUTHN: eyJjaGFsbGVuZ2VJZCI6IjFhMmIzYzRkLTVlNmY3YTh...
 
 To log in with just a passkey, see `/session/passkey/challenge`. For anything else, see `/session/webauthn/challenge`.
 
+### SSO
+Servers can be configured to let users log in with an external OpenID Connect provider. The available providers can be found with the `ssoProviders` datavalue.
+
+A user who does this is linked to their account at that provider, and it becomes the only way for them to log in. They have no password, any 2FA keys or passkeys that they had can't be used, and their email address (and optionally their permissions and access to domains) comes from the provider. API Keys still work as normal.
+
+As with passkeys this needs a browser, so is only really of use to the web interface or something that is acting as it. See `/session/sso/start`.
+
+If the provider says that a user is no longer allowed to log in then nothing can authenticate as them, including their API Keys, until they next log in with it. If this was because they no longer have an entitlement that the server requires, then it also ends by itself some time after they are given it back. A user is also treated this way if the server has not been able to check with the provider for 7 days, until it manages to or they next log in. The same applies to everyone who is linked to a provider that has been removed from the server, until it is added back or they are unlinked. Any requests will fail as if they were not authenticated, with a `login_error` of `sso_stale`.
+
 ### API Key Authentication
 If you have a valid API Key, this can be used instead of Basic Auth and offers greater control over what end points can be accessed.
 
@@ -96,7 +105,7 @@ After logging in with one of the above methods, You can obtain a session token f
 X-SESSION-ID: 9pbobqkbiqvhll2ngia8bg0ijd
 ```
 
-Session tokens will expire approximately 15 minutes after they were last used, or if the method used to acquire it becomes invalid (eg, the password is changed, or the API Key or passkey that was used is removed).
+Session tokens will expire approximately 15 minutes after they were last used, or if the method used to acquire it becomes invalid (eg, the password is changed, or the API Key or passkey that was used is removed, or the user is unlinked from the SSO provider that they logged in with).
 
 ### JWT Authentication
 
@@ -110,7 +119,7 @@ JWT tokens will expire approximately 1 hour after they were issued, or if the me
 
 ## Admin Elevation
 
-When admin elevation is enabled on the server, admin-level write operations (non-GET requests to admin endpoints) require an additional `X-Admin-Token` header. This is a short-lived JWT obtained from the `/session/admintoken` endpoint by verifying your identity (2FA code or password, depending on server configuration, or a passkey).
+When admin elevation is enabled on the server, admin-level write operations (non-GET requests to admin endpoints) require an additional `X-Admin-Token` header. This is a short-lived JWT obtained from the `/session/admintoken` endpoint by verifying your identity (2FA code or password, depending on server configuration, or a passkey). Users who log in with SSO use `/session/sso/start` for this instead.
 
 ```http
 X-Admin-Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...

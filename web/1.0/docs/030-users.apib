@@ -28,6 +28,14 @@ For a user with the `manage_users` permission, this will return all the known us
 
 ### Get information about a specific user [GET]
 Returns complete information about the requested user if the user has permission to see the requested user.
+
+Users who log in with SSO will also have an `sso` key:
+
+ - **provider**, **name**: ID and name of the provider.
+ - **available**: Is the provider still configured? If not then nothing can authenticate as them, including their API Keys.
+ - **stale**: Has the provider said that they are no longer allowed to log in, or not been able to say either way for too long?
+ - **lastlogin**: When they last logged in.
+ - **managedpermissions**: Permissions that are controlled by the provider, so can't be changed.
 + Response 200 (application/json)
     + Body
 
@@ -47,6 +55,8 @@ Returns complete information about the requested user if the user has permission
 Allows updating user information on a user account that you have permission to modify. Any fields that are passed in will be updated, fields not passed will be unchanged.
 
 If you have `manage_permissions` you can also pass a map of permissions where the key is the permission, and the value is `true` or `false` to grant/revoke the permission. Permissions not given will be left unchanged. The meta-permission of `all` can be used to set the value of all permissions.
+
+For users who log in with SSO, changes to the email address or password are ignored, and changing any permissions that are controlled by the provider is an error.
 
 + Request Change realname and Password (application/json)
     + Body
@@ -291,6 +301,36 @@ If a user has not accepted the terms of service this allows them to do so. (This
                 "error": "There was an error accepting the terms of service."
             }
 
+## SSO [/users/{userid}/sso]
++ Parameters
+
+    + userid: `2` (required) - The user ID. This can also be "self" for the current user.
+
+### Unlink a user from their SSO provider [DELETE]
+Unlinks a user so that they have a local login again, and emails them to let them know. They are also sent a password reset so that they can set a password, unless they are suspended, have the `admin_managed_user` permission (in which case an admin needs to set one for them) or local logins are disabled. Any 2FA keys or passkeys that they had before they were linked can be used again. They keep the permissions and access to domains that they currently have.
+
+This requires the `manage_users` permission, even for the current user.
+
++ Response 200 (application/json)
+    + Body
+
+            {
+                "respid": "6b2a62331353e",
+                "method": "users/2/sso",
+                "response": {
+                    "unlinked": true
+                }
+            }
+
++ Response 400 (application/json)
+    + Body
+
+            {
+                "respid": "6b2a62331353e",
+                "method": "users/2/sso",
+                "error": "User is not linked to an SSO provider."
+            }
+
 ## API Keys [/users/{userid}/keys]
 + Parameters
 
@@ -458,6 +498,8 @@ Keys that have not yet been verified will also include the secret to allow a QR 
             }
 
 ### Create a new Key [POST]
+This is not possible for users who log in with SSO.
+
 Create a new 2FA Key.
 
 We support multiple types of code, 'rfc6238' (Default), 'plain' and 'yubikeyotp', and 2 types of passkey, 'webauthn' and 'passkey'.

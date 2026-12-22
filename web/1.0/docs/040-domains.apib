@@ -199,6 +199,8 @@ This allows changing user access levels on the domain.
 
 As a general rule of thumb, you can not edit your own access level, and you can not set people to have an access level equal or above your own (Thus only users with the `manage_domains` permission can set domain owners.)
 
+Access that was given to someone by an SSO provider can't be changed. These users have a `managed_by` in `userinfo` when getting the access list, with the name of the provider.
+
 There are 5 levels of access (each level has all the access of those below it):
  - owner - Owner has full control over the domain, there can only be 1. Only the owner can delete the domain.
  - admin - Domain admins can grant other users write access to the domain.
