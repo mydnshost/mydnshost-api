@@ -35,6 +35,9 @@
 					$userinfo['acceptterms'] = $user->getAcceptTerms() > getSystemMinimumTermsTime();
 				}
 
+				$sso = getSSOInfo($user);
+				if ($sso !== NULL) { $userinfo['sso'] = $sso; }
+
 				$userinfo['customdata'] = [];
 
 				$ui = UserCustomData::loadFromUserKey($this->getContextKey('db'), $user->getID());

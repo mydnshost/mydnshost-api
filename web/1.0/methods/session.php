@@ -20,18 +20,8 @@
 			if ($this->hasContextKey('domainkey')) {
 				$_SESSION['domainkey'] = $this->getContextKey('domainkey')->getID();
 			} else {
-				$_SESSION['userid'] = $this->getContextKey('user')->getID();
-				// A session lasts for as long as the thing that created it is
-				// still valid.
-				if ($this->hasContextKey('passkey')) {
-					$_SESSION['passkeyid'] = $this->getContextKey('passkey')->getID();
-				} else if ($this->hasContextKey('key')) {
-					$_SESSION['keyid'] = $this->getContextKey('key')->getID();
-				} else {
-					// User logged in using a username/password not a key
-					// we want to invalidate sessions if this changes.
-					$_SESSION['nonce'] = $this->getContextKey('user')->getPasswordNonce();
-				}
+				$using = $this->getContextKey('identity') ?? $this->getContextKey('passkey') ?? $this->getContextKey('key');
+				foreach (getLoginPayload($this->getContextKey('user'), $using) as $k => $v) { $_SESSION[$k] = $v; }
 			}
 			session_commit();
 
@@ -48,6 +38,7 @@
 				unset($_SESSION['access']);
 				unset($_SESSION['keyid']);
 				unset($_SESSION['passkeyid']);
+				unset($_SESSION['identityid']);
 				unset($_SESSION['nonce']);
 				session_destroy();
 				session_commit();
@@ -77,6 +68,12 @@
 			$user = $this->getContextKey('user');
 			$db = $this->getContextKey('db');
 			$elevationType = getAdminElevationType();
+
+			// They don't have a password or 2FA keys, so this is done with
+			// /session/sso/start instead.
+			if ($user->isLinked()) {
+				$this->getContextKey('response')->sendError('SSO is required for admin elevation.');
+			}
 
 			if (isset($data['data']['webauthn']) && in_array($elevationType, ['2fa', 'password'])) {
 				// Response to a challenge from /session/webauthn/challenge,
@@ -131,22 +128,7 @@
 				$this->getContextKey('response')->sendError('Unknown admin elevation type configured.');
 			}
 
-			// Build the admin token JWT.
-			$ttl = getAdminElevationTTL();
-			$payload = [
-				'iat' => time(),
-				'exp' => time() + $ttl,
-				'iss' => getSiteName(),
-				'type' => 'admin_elevation',
-				'userid' => $user->getID(),
-			];
-
-			$token = ReallySimpleJWT\Token::customPayload($payload, getAdminJWTSecret());
-
-			$this->getContextKey('response')->data([
-				'admintoken' => $token,
-				'expires' => time() + $ttl,
-			]);
+			sendAdminToken($user, $this->getContextKey('response'));
 			return true;
 		}
 	});
@@ -218,7 +200,7 @@
 
 	$router->get('/session/passkey/challenge', new class extends RouterMethod {
 		function run() {
-			if (!WebAuthn::isAvailable()) {
+			if (!WebAuthn::isAvailable() || !getSystemLocalLoginEnabled()) {
 				$this->getContextKey('response')->sendError('Passkeys are not available.');
 			}
 
@@ -232,7 +214,7 @@
 		function run() {
 			$data = $this->getContextKey('data');
 
-			$result = isset($data['data']) ? WebAuthn::checkUnknownUserChallengeResponse($this->getContextKey('db'), 'passwordless', $data['data']) : FALSE;
+			$result = (isset($data['data']) && getSystemLocalLoginEnabled()) ? WebAuthn::checkUnknownUserChallengeResponse($this->getContextKey('db'), 'passwordless', $data['data']) : FALSE;
 			if ($result === FALSE) {
 				$this->getContextKey('response')->setErrorCode('401', 'Unauthorized');
 				$this->getContextKey('response')->sendError('Invalid passkey.');
@@ -240,26 +222,11 @@
 			[$passkey, $user] = $result;
 
 			// We're not a normal login, so nothing else has checked this.
-			if ($user->isDisabled()) {
-				$reason = $user->getDisabledReason();
-				$this->getContextKey('response')->setErrorCode('403', 'Forbidden');
-				$this->getContextKey('response')->sendError('Access denied.', empty($reason) ? [] : 'Account has been suspended: ' . $reason);
-			}
+			checkLoginNotDisabled($user, $this->getContextKey('response'));
 
 			// Same as /session/jwt gives out, but tied to the passkey rather
 			// than the password.
-			$payload = [
-				'iat' => time(),
-				'exp' => time() + 3600,
-				'iss' => getSiteName(),
-				'access' => [],
-				'userid' => $user->getID(),
-				'passkeyid' => $passkey->getID(),
-			];
-
-			$token = ReallySimpleJWT\Token::customPayload($payload, getJWTSecret());
-
-			$this->getContextKey('response')->data(['token' => $token]);
+			$this->getContextKey('response')->data(['token' => createLoginToken(getLoginPayload($user, $passkey))]);
 			return true;
 		}
 	});
@@ -279,33 +246,22 @@
 				$this->getContextKey('response')->sendError('Tokens can not be created while impersonating.');
 			}
 
-			$payload = [
-				'iat' => time(),
-				'exp' => time() + 3600,
-				'iss' => getSiteName(),
-				'access' => [], // $this->getContextKey('access');
-			];
-
 			if ($this->hasContextKey('domainkey')) {
-				$payload['domainkey'] = $this->getContextKey('domainkey')->getID();
+				$payload = ['domainkey' => $this->getContextKey('domainkey')->getID()];
 			} else {
-				$payload['userid'] = $this->getContextKey('user')->getID();
-				// A session lasts for as long as the thing that created it is
-				// still valid.
-				if ($this->hasContextKey('passkey')) {
-					$payload['passkeyid'] = $this->getContextKey('passkey')->getID();
-				} else if ($this->hasContextKey('key')) {
-					$payload['keyid'] = $this->getContextKey('key')->getID();
-				} else {
-					// User logged in using a username/password not a key
-					// we want to invalidate sessions if this changes.
-					$payload['nonce'] = $this->getContextKey('user')->getPasswordNonce();
+				$identity = $this->getContextKey('identity');
+
+				// This is called regularly to keep a login going, so is when
+				// we check that they are still allowed to be logged in.
+				if ($identity !== NULL && SSO::refresh($identity, ['SSO', 'isSessionDue']) == 'stale') {
+					$this->getContextKey('response')->setHeader('login_error', 'sso_stale');
+					throw new RouterMethod_NeedsAuthentication('SSO login is no longer valid.');
 				}
+
+				$payload = getLoginPayload($this->getContextKey('user'), $identity ?? $this->getContextKey('passkey') ?? $this->getContextKey('key'));
 			}
 
-			$token = ReallySimpleJWT\Token::customPayload($payload, getJWTSecret());
-
-			$this->getContextKey('response')->data(['token' => $token]);
+			$this->getContextKey('response')->data(['token' => createLoginToken($payload)]);
 			return true;
 		}
 	});
@@ -383,5 +339,103 @@
 				$this->getContextKey('response')->setErrorCode('403', 'Forbidden');
 				$this->getContextKey('response')->sendError('Failed.', 'No 2FA Push Keys Found');
 			}
+		}
+	});
+
+	class SSOSession extends RouterMethod {
+		/**
+		 * Get the provider and purpose that were asked for, and make sure that
+		 * they can be used.
+		 *
+		 * @return Array of [provider, purpose, user], where user is FALSE if
+		 *         this is for someone who is not logged in yet.
+		 */
+		protected function getRequest() {
+			$data = $this->getContextKey('data');
+			if (!isset($data['data']) || !is_array($data['data'])) {
+				$this->getContextKey('response')->sendError('No data provided.');
+			}
+
+			$provider = SSO::getProvider($data['data']['provider'] ?? '');
+			if ($provider === FALSE) {
+				$this->getContextKey('response')->sendError('Unknown SSO provider.');
+			}
+
+			$purpose = $data['data']['purpose'] ?? 'login';
+			if (!in_array($purpose, SSO::PURPOSES, true)) {
+				$this->getContextKey('response')->sendError('Unknown purpose.');
+			}
+
+			if ($purpose == 'login') { return [$provider, $purpose, FALSE]; }
+
+			if ($this->getContextKey('user') == NULL) {
+				throw new RouterMethod_NeedsAuthentication();
+			}
+
+			// The rest of these are about the person who is logged in, so need
+			// there to be one.
+			if ($this->hasContextKey('key') || $this->hasContextKey('domainkey') || $this->hasContextKey('impersonator')) {
+				$this->getContextKey('response')->sendError('This can only be done by the user themselves.');
+			}
+
+			if ($purpose == 'elevate' && !getAdminElevationEnabled()) {
+				$this->getContextKey('response')->sendError('Admin elevation is not enabled.');
+			}
+
+			return [$provider, $purpose, $this->getContextKey('user')];
+		}
+	}
+
+	$router->post('/session/sso/start', new class extends SSOSession {
+		function run() {
+			[$provider, $purpose, $user] = $this->getRequest();
+
+			try {
+				$this->getContextKey('response')->data(SSO::start($provider, $purpose, $user));
+			} catch (SSOException $ex) {
+				$this->getContextKey('response')->sendError($ex->getMessage());
+			}
+
+			return true;
+		}
+	});
+
+	$router->post('/session/sso/callback', new class extends SSOSession {
+		function run() {
+			[$provider, $purpose, $user] = $this->getRequest();
+			$data = $this->getContextKey('data');
+			$response = $this->getContextKey('response');
+
+			try {
+				$result = SSO::finish($this->getContextKey('db'), $provider, $purpose, $data['data']['state'] ?? '', $data['data']['code'] ?? '', $user);
+			} catch (SSOException $ex) {
+				if ($purpose == 'login') { $response->setErrorCode('401', 'Unauthorized'); }
+				$response->sendError($ex->getMessage());
+			}
+			$user = $result['user'];
+
+			// We're not a normal login, so nothing else has checked this.
+			checkLoginNotDisabled($user, $response);
+
+			if ($result['linked'] && !$result['created']) {
+				sendUserMail($user, 'sso/linked.tpl', 'SSO link notification', ['provider' => $provider['name']]);
+			}
+			if ($result['oldEmail'] !== NULL) {
+				sendUserMail($user, 'emailchanged.tpl', 'Email change notification', [], $result['oldEmail']);
+			}
+
+			if ($purpose == 'elevate') {
+				sendAdminToken($user, $response);
+			} else if ($purpose == 'reauth') {
+				$response->data(['valid' => true]);
+			} else {
+				$response->data(['token' => createLoginToken(getLoginPayload($user, $result['identity'])),
+				                 'created' => $result['created'],
+				                 'linked' => $result['linked'],
+				                 'emailconflict' => $result['emailConflict'],
+				                ]);
+			}
+
+			return true;
 		}
 	});

@@ -93,6 +93,10 @@
 
 	$router->post('/register/confirm/([0-9]+)', new class extends RouterMethod {
 		function run($userid) {
+			if (!getSystemLocalLoginEnabled()) {
+				$this->getContextKey('response')->sendError('Registration is not available.');
+			}
+
 			$data = $this->getContextKey('data');
 			if (!isset($data['data']) || !is_array($data['data'])) {
 				$this->getContextKey('response')->sendError('No data provided for registration.');

@@ -58,6 +58,27 @@
 		}
 	});
 
+	$router->get('/system/datavalue/localLoginEnabled', new class extends RouterMethod {
+		function run() {
+			$this->getContextKey('response')->set('localLoginEnabled', getSystemLocalLoginEnabled());
+
+			return TRUE;
+		}
+	});
+
+	$router->get('/system/datavalue/ssoProviders', new class extends RouterMethod {
+		function run() {
+			$providers = [];
+			foreach (SSO::getProviders() as $id => $provider) {
+				$providers[] = ['id' => $id, 'name' => $provider['name'], 'canlink' => $provider['link'] != 'none'];
+			}
+
+			$this->getContextKey('response')->set('ssoProviders', $providers);
+
+			return TRUE;
+		}
+	});
+
 	$router->get('/system/datavalue/2faKeyTypes', new class extends RouterMethod {
 		function run() {
 			$types = [];

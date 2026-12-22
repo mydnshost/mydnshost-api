@@ -781,6 +781,30 @@
 
 
 		/**
+		 * Get who has access to a domain.
+		 *
+		 * @param $domain Domain object.
+		 * @return Array containing `access` and `userinfo`
+		 */
+		private function getAccessInfo($domain) {
+			$r = ['access' => [], 'userinfo' => []];
+
+			foreach ($domain->getAccessUsers() as $e => $ui) {
+				$r['access'][$e] = $ui['access'];
+				unset($ui['access']);
+
+				// Only say that this is managed if that stops it being changed.
+				$provider = SSO::getAccessManager($ui['managed_by']);
+				unset($ui['managed_by']);
+				if ($provider !== FALSE) { $ui['managed_by'] = $provider['name']; }
+
+				$r['userinfo'][$e] = $ui;
+			}
+
+			return $r;
+		}
+
+		/**
 		 * Get access information about this domain.
 		 *
 		 * @param $domain Domain object based on the 'domain' parameter.
@@ -788,14 +812,7 @@
 		 */
 		protected function getDomainAccess($domain) {
 			$r = $domain->toArray();
-			$access = $domain->getAccessUsers();
-			$r['access'] = [];
-			$r['userinfo'] = [];
-			foreach ($access as $e => $ui) {
-				$r['access'][$e] = $ui['access'];
-				$r['userinfo'][$e] = $ui;
-				unset($r['userinfo'][$e]['access']);
-			}
+			$r = array_merge($r, $this->getAccessInfo($domain));
 
 			$r['domain'] = do_idn_to_utf8($r['domain']);
 
@@ -850,6 +867,13 @@
 				if (!array_key_exists($email, $users)) {
 					$this->getContextKey('response')->sendError('No such user: ' . $email);
 				}
+
+				// This applies to everyone, as it would only get changed back.
+				$provider = SSO::getAccessManager($domain->getAccessManagedBy($users[$email]));
+				if ($provider !== FALSE) {
+					$this->getContextKey('response')->sendError('Access for ' . $email . ' is managed by ' . $provider['name'] . '.');
+				}
+
 				$this->validAccessChange($domain, $users[$email], $access, $self);
 
 				$domain->setAccess($users[$email]->getID(), $access);
@@ -861,14 +885,7 @@
 			}
 
 			$r = $domain->toArray();
-			$access = $domain->getAccessUsers();
-			$r['access'] = [];
-			$r['userinfo'] = [];
-			foreach ($access as $e => $ui) {
-				$r['access'][$e] = $ui['access'];
-				$r['userinfo'][$e] = $ui;
-				unset($r['userinfo'][$e]['access']);
-			}
+			$r = array_merge($r, $this->getAccessInfo($domain));
 			$r['domain'] = do_idn_to_utf8($r['domain']);
 
 			$this->getContextKey('response')->data($r);

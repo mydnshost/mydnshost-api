@@ -176,8 +176,9 @@
 			}
 
 			if (isset($authPayload['nonce'])) {
-				if ($user === FALSE || $authPayload['nonce'] != $user->getPasswordNonce()) {
-					// Password changed, so session is no longer valid.
+				if ($user === FALSE || !getSystemLocalLoginEnabled() || $authPayload['nonce'] != $user->getPasswordNonce()) {
+					// Password changed (or can't be used), so session is no
+					// longer valid.
 					$user = FALSE;
 				}
 			}
@@ -186,9 +187,20 @@
 			if (isset($authPayload['passkeyid'])) {
 				$passkey = ($user !== FALSE) ? TwoFactorKey::loadFromUserKey($context['db'], $user->getID(), $authPayload['passkeyid']) : FALSE;
 
-				if ($passkey === FALSE || $passkey->getType() != 'passkey' || !$passkey->isUsableKey($user)) {
+				if ($passkey === FALSE || !getSystemLocalLoginEnabled() || $passkey->getType() != 'passkey' || !$passkey->isUsableKey($user)) {
 					// Passkey that logged in can no longer be used, so
 					// session is no longer valid.
+					$user = FALSE;
+				}
+			}
+
+			$identity = FALSE;
+			if (isset($authPayload['identityid'])) {
+				$identity = ($user !== FALSE) ? $user->getIdentity() : FALSE;
+
+				if ($identity === FALSE || $identity->getID() !== $authPayload['identityid']) {
+					// User is no longer linked to the SSO identity that
+					// logged in, so session is no longer valid.
 					$user = FALSE;
 				}
 			}
@@ -208,6 +220,9 @@
 				}
 				if ($passkey !== FALSE) {
 					$context['passkey'] = $passkey;
+				}
+				if ($identity !== FALSE) {
+					$context['identity'] = $identity;
 				}
 			}
 		} else if (isset($authPayload['domainkey']) && isset($authPayload['access'])) {
@@ -261,7 +276,7 @@
 	} else if (isset($_SERVER['PHP_AUTH_USER']) && isset($_SERVER['PHP_AUTH_PW'])) {
 		$user = User::loadFromEmail($context['db'], $_SERVER['PHP_AUTH_USER']);
 
-		if ($user !== FALSE && $user->checkPassword($_SERVER['PHP_AUTH_PW'])) {
+		if ($user !== FALSE && getSystemLocalLoginEnabled() && $user->checkPassword($_SERVER['PHP_AUTH_PW'])) {
 			$possibleKeys = TwoFactorKey::getSearch($context['db'])->where('user_id', $user->getID())->where('active', 'true')->find('key');
 
 			// Don't check 2FA keys if we have a valid saved device.
@@ -387,6 +402,20 @@
 		}
 	}
 
+	// Has their SSO provider told us that they can no longer log in, or gone
+	// away entirely?
+	//
+	// This is only treated as unauthenticated rather than as an error, as they
+	// might be trying to log in with it again.
+	if ($user != FALSE && !SSO::isUserAllowed($user)) {
+		$user = FALSE;
+		unset($context['user']);
+		unset($context['access']);
+
+		$errorExtraData = ['SSO login is no longer valid.'];
+		$resp->setHeader('login_error', 'sso_stale');
+	}
+
 	// Validate admin elevation token if provided.
 	if (getAdminElevationEnabled() && isset($_SERVER['HTTP_X_ADMIN_TOKEN']) && isset($context['user'])) {
 		$adminToken = $_SERVER['HTTP_X_ADMIN_TOKEN'];
@@ -436,6 +465,10 @@
 				if (isset($context['passkey'])) {
 					$context['impersonatorpasskey'] = $context['passkey'];
 					unset($context['passkey']);
+				}
+				if (isset($context['identity'])) {
+					$context['impersonatoridentity'] = $context['identity'];
+					unset($context['identity']);
 				}
 				$context['impersonator'] = $user;
 

@@ -80,6 +80,9 @@
 				}
 
 				if (!($user instanceof DomainKeyUser)) {
+					$sso = getSSOInfo($user);
+					if ($sso !== NULL) { $u['sso'] = $sso; }
+
 					$u['customdata'] = [];
 
 					$ui = UserCustomData::loadFromUserKey($this->getContextKey('db'), $user->getID());
@@ -121,6 +124,8 @@
 				} else {
 					unset($u['acceptterms']);
 				}
+				$sso = getSSOInfo($user);
+				if ($sso !== NULL) { $u['sso'] = $sso; }
 				$list[] = $u;
 			}
 			$this->getContextKey('response')->data($list);
@@ -327,6 +332,13 @@
 				}
 			}
 
+			// Nobody can change these for a linked user. They don't have a
+			// password, and their email address comes from their SSO provider.
+			if ($user->isLinked()) {
+				unset($keys['email']);
+				unset($keys['password']);
+			}
+
 			foreach ($keys as $k => $f) {
 				if (array_key_exists($k, $data)) {
 					$user->$f($data[$k]);
@@ -360,6 +372,17 @@
 					if (!$actingUser->getPermission('system_audit_log')) {
 						if (User::anyUserHasPermission($this->getContextKey('db'), 'system_audit_log')) {
 							$user->setPermission('system_audit_log', false);
+						}
+					}
+				}
+
+				// If an SSO provider is in charge of what permissions they
+				// have, then anything we change would only get changed back.
+				$provider = SSO::getPermissionManager($user);
+				if ($provider !== FALSE) {
+					foreach (User::getManageablePermissions() as $p) {
+						if ($user->getPermission($p) !== ($oldPermissions[$p] ?? false)) {
+							$this->getContextKey('response')->sendError('Permissions for this user are managed by ' . $provider['name'] . '.', 'Unable to change permission: ' . $p);
 						}
 					}
 				}
@@ -699,7 +722,19 @@
 			EventQueue::get()->publish('mail.send', [$user->getEmail(), $subject, $message, $htmlmessage, $reason]);
 		}
 
+		/**
+		 * Linked users can't use 2FA keys, so don't let them have any new ones
+		 * that would then start working if they were ever unlinked.
+		 */
+		private function checkCanAdd2FAKey($user) {
+			if ($user->isLinked()) {
+				$this->getContextKey('response')->sendError('2FA keys can not be added to users who log in with SSO.');
+			}
+		}
+
 		protected function create2FAKey($user) {
+			$this->checkCanAdd2FAKey($user);
+
 			$key = (new TwoFactorKey($this->getContextKey('db')))->setUserID($user->getID())->setCreated(time());
 
 			$data = $this->getContextKey('data');
@@ -846,6 +881,8 @@
 
 		protected function verify2FAKey($user, $key) {
 			global $config;
+
+			$this->checkCanAdd2FAKey($user);
 
 			if ($key->isWebAuthn()) {
 				return $this->verifyWebAuthn2FAKey($user, $key);
@@ -1166,6 +1203,39 @@
 			$user = $this->getUserFromParam($userid);
 
 			return $this->deleteUser($user, $confirmCode, $twoFactorCode);
+		}
+	});
+
+	$router->addRoute('DELETE', '/users/(self|[0-9]+)/sso', new class extends UserIDUserAdmin {
+		function delete($userid) {
+			// This is only for admins, even for their own account.
+			$this->checkPermissions(['manage_users']);
+			if ($this->hasContextKey('key') && !$this->getContextKey('key')->getAdminFeatures()) {
+				$this->getContextKey('response')->sendError('Admin features not permitted with this key.');
+			}
+			$this->requireAdminElevation();
+
+			$user = $this->getUserFromParam($userid);
+			$sso = getSSOInfo($user);
+			if ($sso === NULL) {
+				$this->getContextKey('response')->sendError('User is not linked to an SSO provider.');
+			}
+
+			if (!SSO::unlink($user)) {
+				$this->getContextKey('response')->sendError('There was an error unlinking the user.');
+			}
+
+			if (!$user->isDisabled()) {
+				// Not everyone gets to set their own password.
+				$canReset = getSystemLocalLoginEnabled() && !$user->getPermission('admin_managed_user');
+
+				sendUserMail($user, 'sso/unlinked.tpl', 'SSO unlink notification', ['provider' => $sso['name'], 'localLogin' => getSystemLocalLoginEnabled(), 'canReset' => $canReset]);
+				if ($canReset) { sendPasswordReset($user); }
+			}
+
+			$this->getContextKey('response')->data(['unlinked' => true]);
+
+			return TRUE;
 		}
 	});
 

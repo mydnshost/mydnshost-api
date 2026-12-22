@@ -1,6 +1,10 @@
 <?php
 	$router->post('/forgotpassword', new class extends RouterMethod {
 		function run() {
+			if (!getSystemLocalLoginEnabled()) {
+				$this->getContextKey('response')->sendError('Password resets are not available.');
+			}
+
 			$data = $this->getContextKey('data');
 			if (!isset($data['data']) || !is_array($data['data'])) {
 				$this->getContextKey('response')->sendError('No data provided.');
@@ -13,26 +17,16 @@
 			$successMessage = ['success' => 'Password reset was submitted. If the email address you entered matched a valid account then you will get an email with further instructions.'];
 
 			$user = User::loadFromEmail($this->getContextKey('db'), $data['data']['email']);
-			if ($user == FALSE || $user->isDisabled() || $user->getPermission('admin_managed_user')) {
+
+			// Some users don't have a password, or aren't allowed to change it.
+			$canReset = $user != FALSE && !$user->isDisabled() && !$user->isLinked() && !$user->getPermission('admin_managed_user');
+			if (!$canReset) {
 				$this->getContextKey('response')->data($successMessage);
 				return TRUE;
 				// $this->getContextKey('response')->sendError('Invalid user');
 			}
 
-			$time = time();
-			$uuid = md5(genUUID());
-			$code = trim(str_replace('/', '_', base64_encode(gzdeflate($time . '/' . $uuid . '/' . crc32($user->getRawPassword() . $uuid . $time)))), '=');
-
-			$user->setVerifyCode($code);
-			$user->save();
-
-			EventQueue::get()->publish('user.forgotpassword.requested', [$user->getID()]);
-
-			$te = TemplateEngine::get();
-			$te->setVar('user', $user);
-			[$subject, $message, $htmlmessage] = templateToMail($te, 'forgotpassword.tpl');
-			EventQueue::get()->publish('mail.send', [$user->getEmail(), $subject, $message, $htmlmessage, 'Forgot password request']);
-
+			sendPasswordReset($user);
 
 			$this->getContextKey('response')->data($successMessage);
 
@@ -42,6 +36,10 @@
 
 	$router->post('/forgotpassword/confirm/([0-9]+)', new class extends RouterMethod {
 		function run($userid) {
+			if (!getSystemLocalLoginEnabled()) {
+				$this->getContextKey('response')->sendError('Password resets are not available.');
+			}
+
 			$data = $this->getContextKey('data');
 			if (!isset($data['data']) || !is_array($data['data'])) {
 				$this->getContextKey('response')->sendError('No data provided for registration.');
@@ -60,7 +58,7 @@
 				$this->getContextKey('response')->sendError('Invalid user');
 			}
 
-			if (empty($user->getVerifyCode()) || $user->isDisabled() || $user->getPermission('admin_managed_user')) {
+			if (empty($user->getVerifyCode()) || $user->isDisabled() || $user->isLinked() || $user->getPermission('admin_managed_user')) {
 				$this->getContextKey('response')->sendError('User does not require password reset.');
 			}
 
